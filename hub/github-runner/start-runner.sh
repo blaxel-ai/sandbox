@@ -20,7 +20,7 @@ clear_docker() {
   docker info >/dev/null 2>&1 || return 0
   docker ps -aq | xargs -r docker rm -fv >/dev/null || true
   docker network prune -f >/dev/null || true
-  docker volume prune -f >/dev/null || true
+  docker volume prune -af >/dev/null || true
 }
 
 clear_checkouts() {
