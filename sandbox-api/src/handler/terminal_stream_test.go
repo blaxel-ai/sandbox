@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -192,5 +193,36 @@ func TestSplitIncompleteUTF8(t *testing.T) {
 		if !bytes.Equal(complete, tc.complete) || !bytes.Equal(rest, tc.rest) {
 			t.Errorf("splitIncompleteUTF8(%q) = %q, %q; want %q, %q", tc.in, complete, rest, tc.complete, tc.rest)
 		}
+	}
+}
+
+func TestUTF8Carry(t *testing.T) {
+	line := []byte("a─b€c") // 3-byte characters
+	// Every way of cutting the line in two gives it back whole.
+	for i := 0; i <= len(line); i++ {
+		first := append([]byte(nil), line[:i]...)
+		second := append([]byte(nil), line[i:]...)
+		var c utf8Carry
+		got := append(c.next(first), c.next(second)...)
+		if !bytes.Equal(got, line) {
+			t.Errorf("cut at %d: got %q, want %q", i, got, line)
+		}
+		if !bytes.Equal(first, line[:i]) || !bytes.Equal(second, line[i:]) {
+			t.Errorf("cut at %d: next modified its input", i)
+		}
+	}
+
+	// Byte by byte: each call returns only whole characters.
+	var c utf8Carry
+	var got []byte
+	for _, b := range line {
+		out := c.next([]byte{b})
+		if !utf8.Valid(out) {
+			t.Fatalf("partial character %q", out)
+		}
+		got = append(got, out...)
+	}
+	if !bytes.Equal(got, line) {
+		t.Errorf("byte by byte: got %q, want %q", got, line)
 	}
 }
