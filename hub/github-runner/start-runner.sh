@@ -20,7 +20,7 @@ clear_docker() {
   docker info >/dev/null 2>&1 || return 0
   docker ps -aq | xargs -r docker rm -fv >/dev/null || true
   docker network prune -f >/dev/null || true
-  docker volume prune -f >/dev/null || true
+  docker volume prune -af >/dev/null || true
 }
 
 clear_checkouts() {
@@ -74,8 +74,9 @@ fi
 
 jit_config=$JIT_CONFIG
 home=${HOME:-/root}
+lang=${LANG:-C.UTF-8}
 set --
-for name in LANG LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
   if value=$(printenv "$name"); then
     set -- "$@" "$name=$value"
   fi
@@ -83,6 +84,7 @@ done
 
 exec env -i "$@" \
   HOME="$home" \
+  LANG="$lang" \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   DEBIAN_FRONTEND=noninteractive \
   RUNNER_ALLOW_RUNASROOT=1 \

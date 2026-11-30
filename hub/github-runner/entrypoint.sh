@@ -15,12 +15,13 @@ start_docker() {
 
   storage=""
   case "$(stat -f -c %T "$data_root" 2>/dev/null)" in
-    overlay*) storage='"storage-driver": "vfs", "features": {"containerd-snapshotter": false},' ;;
+    overlay*) storage='"storage-driver": "vfs",' ;;
   esac
 
   cat >/etc/docker/daemon.json <<EOF
 {
   $storage
+  "features": {"containerd-snapshotter": false},
   "data-root": "$data_root",
   "mtu": 1280,
   "ipv6": true,
