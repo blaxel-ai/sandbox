@@ -24,14 +24,18 @@ clear_docker() {
 }
 
 clear_checkouts() {
-  for git_dir in "$base"/work/*/*/.git; do
-    [ -d "$git_dir" ] || continue
-    rm -rf "$git_dir/hooks"
-    git --git-dir="$git_dir" config --local --get-regexp '^(http\..*\.extraheader|core\.hookspath|core\.fsmonitor)$' 2>/dev/null |
-      while read -r key _; do
-        git --git-dir="$git_dir" config --local --unset-all "$key" || true
-      done
-  done
+  [ -d "$base/work" ] || return 0
+  find "$base/work" -maxdepth 8 \( -name node_modules -o -name _temp -o -name _actions -o -name _tool \) -prune -o \
+    -name .git \( -type d -o -type f \) -prune -print 2>/dev/null |
+    while read -r git_path; do
+      tree=${git_path%/.git}
+      git_dir=$(git -c safe.directory='*' -C "$tree" rev-parse --absolute-git-dir 2>/dev/null) &&
+        rm -rf "$git_dir/hooks"
+      git -c safe.directory='*' -C "$tree" config --local --get-regexp '^(http\..*\.extraheader|core\.hookspath|core\.fsmonitor)$' 2>/dev/null |
+        while read -r key _; do
+          git -c safe.directory='*' -C "$tree" config --local --unset-all "$key" || true
+        done
+    done
 }
 
 clear_files() {
