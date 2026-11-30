@@ -44,7 +44,7 @@ clear_files() {
   find /tmp /var/tmp /dev/shm -mindepth 1 -maxdepth 1 \
     ! -path /tmp/runner ! -path /tmp/multipart-uploads ! -name 'sandbox-api-*' \
     -exec rm -rf {} + 2>/dev/null || true
-  rm -rf "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag \
+  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag \
     "$home/.docker/config.json" "$home/.git-credentials" "$home/.gitconfig" "$home/.netrc" \
     "$home/.npmrc" "$home/.yarnrc.yml" "$home/.pypirc" "$home/.aws" "$home/.azure" \
     "$home/.config/gcloud" "$home/.config/gh" "$home/.kube" "$home/.ssh" \
@@ -65,7 +65,7 @@ stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
-mkdir -p "$base/work" "$base/toolcache" "$base/cache"
+mkdir -p "$base/work" "$base/toolcache" "$base/cache" "$base/tmp"
 
 cd /actions-runner
 if [ ! -L _work ]; then
@@ -89,6 +89,7 @@ exec env -i "$@" \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
+  TMPDIR="$base/tmp" XDG_CACHE_HOME="$base/cache/xdg" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
   ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \
   ./run.sh
