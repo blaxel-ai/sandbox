@@ -66,15 +66,28 @@ clear_checkouts
 clear_files
 mkdir -p "$base/work" "$base/toolcache" "$base/cache" "$base/tmp"
 
-export RUNNER_ALLOW_RUNASROOT=1
-export ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh
-export RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache"
-export GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod"
-export npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip"
-
 cd /actions-runner
 if [ ! -L _work ]; then
   rm -rf _work
   ln -s "$base/work" _work
 fi
-exec ./run.sh --jitconfig "$JIT_CONFIG"
+
+jit_config=$JIT_CONFIG
+home=${HOME:-/root}
+set --
+for name in LANG LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+  if value=$(printenv "$name"); then
+    set -- "$@" "$name=$value"
+  fi
+done
+
+exec env -i "$@" \
+  HOME="$home" \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  DEBIAN_FRONTEND=noninteractive \
+  RUNNER_ALLOW_RUNASROOT=1 \
+  ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
+  RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
+  GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
+  npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
+  ./run.sh --jitconfig "$jit_config"
