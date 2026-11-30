@@ -74,8 +74,9 @@ fi
 
 jit_config=$JIT_CONFIG
 home=${HOME:-/root}
+lang=${LANG:-C.UTF-8}
 set --
-for name in LANG LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
   if value=$(printenv "$name"); then
     set -- "$@" "$name=$value"
   fi
@@ -83,6 +84,7 @@ done
 
 exec env -i "$@" \
   HOME="$home" \
+  LANG="$lang" \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   DEBIAN_FRONTEND=noninteractive \
   RUNNER_ALLOW_RUNASROOT=1 \
