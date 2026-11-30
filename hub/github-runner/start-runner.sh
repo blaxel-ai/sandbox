@@ -5,6 +5,7 @@ set -eu
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
+home=${HOME:-/root}
 
 stop_job_processes() {
   for proc in /proc/[0-9]*; do
@@ -42,8 +43,7 @@ clear_files() {
   find /tmp /var/tmp /dev/shm -mindepth 1 -maxdepth 1 \
     ! -path /tmp/runner ! -path /tmp/multipart-uploads ! -name 'sandbox-api-*' \
     -exec rm -rf {} + 2>/dev/null || true
-  home=${HOME:-/root}
-  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag "$base/actions-runner" \
+  rm -rf "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag \
     "$home/.docker/config.json" "$home/.git-credentials" "$home/.gitconfig" "$home/.netrc" \
     "$home/.npmrc" "$home/.yarnrc.yml" "$home/.pypirc" "$home/.aws" "$home/.azure" \
     "$home/.config/gcloud" "$home/.config/gh" "$home/.kube" "$home/.ssh" \
@@ -64,7 +64,7 @@ stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
-mkdir -p "$base/work" "$base/toolcache" "$base/cache" "$base/tmp"
+mkdir -p "$base/work" "$base/toolcache" "$base/cache"
 
 cd /actions-runner
 if [ ! -L _work ]; then
@@ -72,9 +72,6 @@ if [ ! -L _work ]; then
   ln -s "$base/work" _work
 fi
 
-jit_config=$JIT_CONFIG
-home=${HOME:-/root}
-lang=${LANG:-C.UTF-8}
 set --
 for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
   if value=$(printenv "$name"); then
@@ -84,7 +81,7 @@ done
 
 exec env -i "$@" \
   HOME="$home" \
-  LANG="$lang" \
+  LANG="${LANG:-C.UTF-8}" \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   DEBIAN_FRONTEND=noninteractive \
   RUNNER_ALLOW_RUNASROOT=1 \
@@ -92,4 +89,5 @@ exec env -i "$@" \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
-  ./run.sh --jitconfig "$jit_config"
+  ACTIONS_RUNNER_INPUT_JITCONFIG="$JIT_CONFIG" \
+  ./run.sh
