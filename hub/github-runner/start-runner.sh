@@ -89,7 +89,7 @@ exec env -i "$@" \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
-  TMPDIR="$base/tmp" XDG_CACHE_HOME="$base/cache/xdg" \
+  TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" XDG_CACHE_HOME="$base/cache/xdg" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
   ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \
   ./run.sh
