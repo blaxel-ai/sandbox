@@ -51,6 +51,16 @@ clear_files() {
     "$home/.cargo/credentials" "$home/.cargo/credentials.toml" "$home/.terraform.d/credentials.tfrc.json"
 }
 
+link_tools() {
+  for version_dir in /opt/toolcache/*/*; do
+    [ -d "$version_dir" ] || continue
+    tool_dir="$base/toolcache/${version_dir#/opt/toolcache/}"
+    [ -e "$tool_dir" ] || [ -L "$tool_dir" ] && continue
+    mkdir -p "${tool_dir%/*}"
+    ln -s "$version_dir" "$tool_dir"
+  done
+}
+
 tries=0
 until docker info >/dev/null 2>&1; do
   tries=$((tries + 1))
@@ -70,6 +80,7 @@ if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
 fi
+link_tools
 
 cd /actions-runner
 if [ ! -L _work ]; then
