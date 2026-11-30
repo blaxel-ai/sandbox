@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 
-: "${JIT_CONFIG:?JIT_CONFIG is required}"
+jit_config=${JIT_CONFIG:?JIT_CONFIG is required}
+unset JIT_CONFIG
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
@@ -89,5 +90,5 @@ exec env -i "$@" \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
-  ACTIONS_RUNNER_INPUT_JITCONFIG="$JIT_CONFIG" \
+  ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \
   ./run.sh
