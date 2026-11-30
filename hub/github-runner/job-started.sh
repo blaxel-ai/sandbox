@@ -13,6 +13,7 @@ trim_go_build_cache() {
 }
 
 trim_go_build_cache
+mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
 
 case "${GITHUB_EVENT_NAME:-}" in
 pull_request | pull_request_target | pull_request_review | pull_request_review_comment)

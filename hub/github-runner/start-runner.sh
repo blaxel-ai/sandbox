@@ -65,7 +65,11 @@ stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
-mkdir -p "$base/work" "$base/toolcache" "$base/cache" "$base/tmp"
+mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
+if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
+  rm -rf "$home/.cache"
+  ln -s "$base/cache/xdg" "$home/.cache"
+fi
 
 cd /actions-runner
 if [ ! -L _work ]; then
@@ -89,7 +93,7 @@ exec env -i "$@" \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
-  TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" XDG_CACHE_HOME="$base/cache/xdg" \
+  TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
   ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \
   ./run.sh
