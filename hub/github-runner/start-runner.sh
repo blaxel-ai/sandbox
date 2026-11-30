@@ -8,6 +8,17 @@ base=/runner
 [ -d "$base" ] || base=/tmp/runner
 home=${HOME:-/root}
 
+stop_cache_push() {
+  for proc in /proc/[0-9]*; do
+    command_line=$({ tr '\0' ' ' <"$proc/cmdline"; } 2>/dev/null) || continue
+    case "$command_line" in
+    "/usr/local/bin/blaxel-gocache push" | "/usr/local/bin/blaxel-gocache push "*)
+      kill -9 "${proc#/proc/}" 2>/dev/null || true
+      ;;
+    esac
+  done
+}
+
 stop_job_processes() {
   for proc in /proc/[0-9]*; do
     pid=${proc#/proc/}
@@ -71,11 +82,12 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
+stop_cache_push
 stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
-mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
+mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/cache/go-prog" "$base/tmp"
 if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
@@ -89,7 +101,9 @@ if [ ! -L _work ]; then
 fi
 
 set --
-for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy \
+  BLAXEL_CACHE_BUCKET BLAXEL_CACHE_REGION BLAXEL_CACHE_PREFIX BLAXEL_CACHE_ACCESS_KEY_ID \
+  BLAXEL_CACHE_SECRET_ACCESS_KEY BLAXEL_CACHE_SESSION_TOKEN BLAXEL_CACHE_ENDPOINT; do
   if value=$(printenv "$name"); then
     set -- "$@" "$name=$value"
   fi
@@ -104,6 +118,7 @@ exec env -i "$@" \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
+  GOCACHEPROG=/usr/local/bin/blaxel-gocache BLAXEL_GOCACHE_DIR="$base/cache/go-prog" \
   TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
   ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \

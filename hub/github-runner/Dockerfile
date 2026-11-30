@@ -1,6 +1,11 @@
 ARG SANDBOX_VERSION=latest
 FROM ghcr.io/blaxel-ai/sandbox:${SANDBOX_VERSION} AS sandbox-api
 
+FROM golang:1.27 AS gocache
+WORKDIR /src
+COPY hub/github-runner/gocache/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/blaxel-gocache .
+
 FROM ubuntu:24.04
 
 ARG RUNNER_VERSION=2.338.2
@@ -69,6 +74,7 @@ RUN set -e; \
   done
 
 COPY --from=sandbox-api /sandbox-api /usr/local/bin/sandbox-api
+COPY --from=gocache /out/blaxel-gocache /usr/local/bin/blaxel-gocache
 
 COPY hub/github-runner/entrypoint.sh /entrypoint.sh
 COPY hub/github-runner/start-runner.sh /usr/local/bin/start-runner
