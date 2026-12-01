@@ -24,7 +24,7 @@ const (
 	testSignHost    = "controlplane.test"
 	testSignPath    = "/v0/webhook/github/runners/cache"
 	testTokenHeader = "X-Blaxel-Runner-Cache"
-	testPushHeader  = "X-Blaxel-Runner-Push"
+	testPushHeader  = "X-Runner-Push"
 	testToken       = "runner-cache-token"
 	testPrefix      = "pfx/"
 )
@@ -82,6 +82,11 @@ func (f *fakeCache) serveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Header.Get(testTokenHeader) != "" {
 		f.t.Error("the client sent a cache token itself")
+	}
+	for name := range r.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-blaxel-") {
+			r.Header.Del(name)
+		}
 	}
 	r.Header.Set(testTokenHeader, testToken)
 	f.serveSign(w, r)
