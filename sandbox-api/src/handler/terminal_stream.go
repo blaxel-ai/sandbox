@@ -117,12 +117,9 @@ func (h *TerminalHandler) HandleTerminalStream(c *gin.Context) {
 		return true
 	}
 	var send func(TerminalMessage) bool
-	// PTY reads can split a UTF-8 character: hold the incomplete tail until
-	// the next chunk so JSON encoding does not turn it into U+FFFD.
-	var pending []byte
+	var carry utf8Carry
 	sendOutput := func(data []byte) bool {
-		data = append(pending, data...)
-		data, pending = splitIncompleteUTF8(data)
+		data = carry.next(data)
 		if len(data) == 0 {
 			return true
 		}
@@ -154,7 +151,7 @@ func (h *TerminalHandler) HandleTerminalStream(c *gin.Context) {
 					return
 				}
 			default:
-				if len(pending) > 0 && !send(TerminalMessage{Type: "output", Data: string(pending)}) {
+				if rest := carry.flush(); len(rest) > 0 && !send(TerminalMessage{Type: "output", Data: string(rest)}) {
 					return
 				}
 				send(last)
@@ -258,6 +255,34 @@ func (h *TerminalHandler) HandleTerminalInput(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// utf8Carry holds back a trailing incomplete UTF-8 sequence of one PTY chunk
+// and prepends it to the next. PTY reads can end inside a character, and the
+// JSON encoder turns the partial bytes into U+FFFD, which the client cannot
+// undo. One utf8Carry per connection, used from one goroutine at a time.
+type utf8Carry struct {
+	pending []byte
+}
+
+// next returns the complete characters of pending followed by data. It never
+// writes into data: chunks are shared between subscribers.
+func (u *utf8Carry) next(data []byte) []byte {
+	if len(u.pending) > 0 {
+		joined := make([]byte, 0, len(u.pending)+len(data))
+		joined = append(append(joined, u.pending...), data...)
+		data = joined
+	}
+	data, rest := splitIncompleteUTF8(data)
+	u.pending = append(u.pending[:0], rest...)
+	return data
+}
+
+// flush returns the bytes still held back, for the last message of a stream.
+func (u *utf8Carry) flush() []byte {
+	rest := u.pending
+	u.pending = nil
+	return rest
 }
 
 // splitIncompleteUTF8 returns b without a trailing incomplete UTF-8 sequence,
