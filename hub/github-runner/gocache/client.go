@@ -20,7 +20,7 @@ const (
 	signRetries        = 2
 	maxSignKeys        = 256
 	maxSignAnswerBytes = 4 << 20
-	pushHeader         = "X-Blaxel-Runner-Push"
+	pushHeader         = "X-Runner-Push"
 )
 
 var retryBackoff = 250 * time.Millisecond
