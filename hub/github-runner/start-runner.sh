@@ -19,13 +19,12 @@ kept_processes() {
     keep="$keep$pid "
     pid=$(parent_of "$pid")
   done
+  if loop=$(cat /var/run/dockerd-loop.pid 2>/dev/null) && [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
+    [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
+    keep="$keep$loop "
+  fi
   if daemon=$(cat /var/run/docker.pid 2>/dev/null) && [ -n "$daemon" ]; then
     keep="$keep$daemon "
-    loop=$(parent_of "$daemon")
-    if [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
-      [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
-      keep="$keep$loop "
-    fi
   fi
   if containerd=$(cat /var/run/docker/containerd/containerd.pid 2>/dev/null) && [ -n "$containerd" ]; then
     keep="$keep$containerd "
