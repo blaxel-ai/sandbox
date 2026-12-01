@@ -12,6 +12,28 @@ trim_go_build_cache() {
   rm -rf "$go_build_cache"
 }
 
+trusted_run() {
+  case "${GITHUB_EVENT_NAME:-}" in
+  schedule) return 0 ;;
+  push | workflow_dispatch) ;;
+  *) return 1 ;;
+  esac
+  default=$(jq -r '.repository.default_branch // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
+  [ -n "$default" ] && [ "${GITHUB_REF:-}" = "refs/heads/$default" ]
+}
+
+clear_reused() {
+  echo "This sandbox last ran a default-branch job: clearing its work tree, caches and Docker state before this job runs."
+  docker ps -aq 2>/dev/null | xargs -r docker rm -fv >/dev/null 2>&1 || true
+  docker system prune -af --volumes >/dev/null 2>&1 || true
+  find /runner/work -mindepth 1 -maxdepth 1 ! -name _actions ! -name _temp ! -name _PipelineMapping -exec rm -rf {} + 2>/dev/null || true
+  rm -rf /runner/cache /runner/toolcache
+  mkdir -p /runner/cache/xdg /runner/toolcache "${GITHUB_WORKSPACE:-/runner/work}"
+}
+
+if [ "${BLAXEL_RUNNER_REUSED:-false}" = true ] && ! trusted_run; then
+  clear_reused
+fi
 trim_go_build_cache
 mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
 
