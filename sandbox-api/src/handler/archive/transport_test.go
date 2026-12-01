@@ -1,7 +1,13 @@
 package archive
 
 import (
+	"context"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -51,5 +57,156 @@ func TestArchiveTransfersRefuseTheInstancesOwnAddresses(t *testing.T) {
 		if err := refuseInstanceOnlyAddress("tcp", address, nil); err != nil {
 			t.Errorf("connecting to %s should be allowed, got %s", address, err)
 		}
+	}
+}
+
+// localMarker stands for what only the sandbox's own services hold.
+const localMarker = "SYNTHETIC_LOCAL_SECRET_34904"
+
+// localService is a service only the sandbox reaches (its own API on
+// 127.0.0.1:8080 in the report). It counts the requests that reach it.
+func localService(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(localMarker))
+	}))
+	t.Cleanup(server.Close)
+	return server, &hits
+}
+
+// TestAnExportWhoseCompletionRedirectsDoesNotReachTheRedirectTarget is the
+// reported attack (ENG-34904): a caller-controlled completion URL answers 303
+// to the sandbox's own API. Following it turns the POST into a local GET whose
+// body came back in the export error.
+func TestAnExportWhoseCompletionRedirectsDoesNotReachTheRedirectTarget(t *testing.T) {
+	local, hits := localService(t)
+
+	storage := &multipartStorage{parts: map[int][]byte{}}
+	storageHandler := storage.handler(t)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/complete" {
+			http.Redirect(w, r, local.URL+"/filesystem/%2Ftmp/secret?download=true", http.StatusSeeOther)
+			return
+		}
+		storageHandler.ServeHTTP(w, r)
+	}))
+	defer receiver.Close()
+
+	root, lower := fakeSandbox(t)
+	write(t, filepath.Join(root, "data/file"), "x", 0o644)
+	options := exportOptions(t, root, lower)
+	options.Multipart = multipartOptions(receiver, 1, minPartSize)
+
+	_, err := Export(context.Background(), options)
+	if err == nil {
+		t.Fatal("expected a completion answering a redirect to fail the export")
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the redirect target was reached %d time(s)", hits.Load())
+	}
+	if strings.Contains(err.Error(), localMarker) {
+		t.Errorf("the export error carries the local response: %v", err)
+	}
+	if !strings.Contains(err.Error(), "303") {
+		t.Errorf("the error should say the storage answered a redirect, got %v", err)
+	}
+}
+
+// TestArchiveTransfersDoNotFollowRedirects covers every other request the
+// archive makes with a caller-supplied URL: the single upload, each part, and
+// the import's download.
+func TestArchiveTransfersDoNotFollowRedirects(t *testing.T) {
+	local, hits := localService(t)
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, local.URL, http.StatusFound)
+	}))
+	defer redirecting.Close()
+
+	transfers := map[string]func() error{
+		"upload": func() error {
+			return upload(context.Background(), redirecting.URL, nil, 1, func(w io.Writer) error {
+				_, err := w.Write([]byte("x"))
+				return err
+			})
+		},
+		"part": func() error {
+			_, err := uploadPart(context.Background(), redirecting.URL, 1, strings.NewReader("x"))
+			return err
+		},
+		"download": func() error {
+			body, _, err := download(context.Background(), redirecting.URL)
+			if body != nil {
+				_ = body.Close()
+			}
+			return err
+		},
+	}
+	for name, transfer := range transfers {
+		err := transfer()
+		if err == nil {
+			t.Errorf("%s: expected a redirect to fail the transfer", name)
+			continue
+		}
+		if strings.Contains(err.Error(), localMarker) {
+			t.Errorf("%s: the error carries the local response: %v", name, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("the redirect target was reached %d time(s)", hits.Load())
+	}
+}
+
+// TestAnUnusableStorageAnswerIsNotReturnedToTheCaller: whatever server the URL
+// points at chooses the body, so neither a non-2xx answer nor a 200 that is not
+// a completion document may be read back through the error. An S3 error code
+// is still reported, since it is what says why a transfer was refused.
+func TestAnUnusableStorageAnswerIsNotReturnedToTheCaller(t *testing.T) {
+	answers := []struct {
+		status int
+		body   string
+	}{
+		{http.StatusOK, localMarker},
+		{http.StatusInternalServerError, localMarker},
+		{http.StatusOK, "<Error><Code>" + localMarker + " with spaces</Code></Error>"},
+		{http.StatusOK, "<Error><Code>InternalError</Code><Message>" + localMarker + "</Message></Error>"},
+	}
+	for _, answer := range answers {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(answer.status)
+			_, _ = w.Write([]byte(answer.body))
+		}))
+		err := completeMultipart(context.Background(), server.URL, []completedPart{{PartNumber: 1, ETag: `"etag-1"`}})
+		server.Close()
+		if err == nil {
+			t.Errorf("%d %q: expected the completion to fail", answer.status, answer.body)
+			continue
+		}
+		if strings.Contains(err.Error(), localMarker) {
+			t.Errorf("%d %q: the error carries the answer: %v", answer.status, answer.body, err)
+		}
+		if strings.Contains(answer.body, "InternalError") && !strings.Contains(err.Error(), "InternalError") {
+			t.Errorf("the S3 error code should still be reported, got %v", err)
+		}
+	}
+}
+
+// A SignatureDoesNotMatch quotes the whole string to sign, so the document is
+// cut by the read limit; its code, which comes first, must still be reported.
+func TestALongStorageErrorKeepsItsCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+			"<Error><Code>SignatureDoesNotMatch</Code><StringToSign>" + strings.Repeat("A", 8192) + "</StringToSign></Error>"))
+	}))
+	defer server.Close()
+
+	_, err := uploadPart(context.Background(), server.URL, 4, strings.NewReader("part"))
+	if err == nil || !strings.Contains(err.Error(), "403: SignatureDoesNotMatch") {
+		t.Fatalf("expected the S3 code to be reported, got %v", err)
+	}
+	if strings.Contains(err.Error(), "AAAA") {
+		t.Fatalf("the error carries the answer: %v", err)
 	}
 }
