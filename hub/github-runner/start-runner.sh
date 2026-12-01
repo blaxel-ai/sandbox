@@ -90,7 +90,10 @@ present() {
 }
 
 clear_checkouts() {
+  [ ! -L "$base/work" ] || rm -f "$base/work"
   [ -d "$base/work" ] || return 0
+  find "$base/work" -mindepth 1 -maxdepth 8 \( -name node_modules -o -name _temp -o -name _actions -o -name _tool \) -prune -o \
+    -type l -exec rm -f {} + 2>/dev/null || true
   find "$base/work" -maxdepth 8 \( -name node_modules -o -name _temp -o -name _actions -o -name _tool \) -prune -o \
     -name .git \( -type d -o -type f -o -type l \) -prune -print 2>/dev/null |
     while IFS= read -r git_dir; do
@@ -143,7 +146,7 @@ if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
 fi
 
 cd /actions-runner
-if [ ! -L _work ]; then
+if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
   rm -rf _work
   ln -s "$base/work" _work
 fi
