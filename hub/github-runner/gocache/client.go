@@ -20,6 +20,7 @@ const (
 	signRetries        = 2
 	maxSignKeys        = 256
 	maxSignAnswerBytes = 4 << 20
+	pushHeader         = "X-Blaxel-Runner-Push"
 )
 
 var retryBackoff = 250 * time.Millisecond
@@ -60,6 +61,7 @@ type signAnswer struct {
 
 type client struct {
 	signURL string
+	push    string
 	signer  *http.Client
 	direct  *http.Client
 }
@@ -148,6 +150,9 @@ func (c *client) signOnce(ctx context.Context, body []byte) (signAnswer, error) 
 		return signAnswer{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.push != "" {
+		req.Header.Set(pushHeader, c.push)
+	}
 	resp, err := c.signer.Do(req)
 	if err != nil {
 		return signAnswer{}, retryableError{fmt.Errorf("sign: %w", withoutURL(err))}

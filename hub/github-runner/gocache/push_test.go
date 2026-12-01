@@ -48,7 +48,7 @@ func TestPushUploadsOutputsBeforeEntriesAndKeepsFailures(t *testing.T) {
 		}
 	}
 
-	if code := runPush(remote.getenv, s.dir); code != 0 {
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 
@@ -124,7 +124,7 @@ func TestPushNeedsTheCacheURLAndAProxyBeforeAnyRequest(t *testing.T) {
 		{"BLAXEL_CACHE_URL": "not a url", "BLAXEL_CACHE_PROXY": remote.proxy.URL},
 	}
 	for _, env := range envs {
-		if code := runPush(func(name string) string { return env[name] }, s.dir); code != 1 {
+		if code := runPush(func(name string) string { return env[name] }, pushStdin(), s.dir); code != 1 {
 			t.Errorf("push with %v exited %d, want 1", env, code)
 		}
 	}
@@ -133,10 +133,89 @@ func TestPushNeedsTheCacheURLAndAProxyBeforeAnyRequest(t *testing.T) {
 	}
 }
 
+func TestPushNeedsItsCodeOnStdinBeforeAnyRequest(t *testing.T) {
+	captureLogs(t)
+	remote := newFakeCache(t)
+	s := newStore(t)
+	outputID, size := writeObject(t, s, "pending output")
+	if err := s.appendJournal(journalRecord{actionID: cacheID("pending"), entry: entry{outputID: outputID, size: size, time: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	journal, _ := os.ReadFile(s.journalPath())
+	stdins := map[string]string{
+		"nothing":            "",
+		"an empty line":      "\n",
+		"no line end":        testPushCode,
+		"not hex":            strings.Repeat("zz", 32) + "\n",
+		"too short":          "abc123\n",
+		"too long":           strings.Repeat("ab", maxPushCode) + "\n",
+		"a header break":     testPushCode + "\r\nX-Other: 1\n",
+		"padded with spaces": " " + testPushCode + "\n",
+	}
+	for name, stdin := range stdins {
+		if code := runPush(remote.getenv, strings.NewReader(stdin), s.dir); code != 1 {
+			t.Errorf("push with %s on stdin exited %d, want 1", name, code)
+		}
+	}
+	if n := len(remote.signRequests()) + remote.requestCount(); n != 0 {
+		t.Fatalf("the cache got %d requests", n)
+	}
+	if got, _ := os.ReadFile(s.journalPath()); string(got) != string(journal) {
+		t.Fatal("a push without its code changed the journal")
+	}
+}
+
+func TestPushWithAnotherCodeIsRefusedAndKeepsItsJournal(t *testing.T) {
+	captureLogs(t)
+	remote := newFakeCache(t)
+	s := newStore(t)
+	outputID, size := writeObject(t, s, "pending output")
+	if err := s.appendJournal(journalRecord{actionID: cacheID("pending"), entry: entry{outputID: outputID, size: size, time: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	journal, _ := os.ReadFile(s.journalPath())
+	if code := runPush(remote.getenv, strings.NewReader(strings.Repeat("0", 64)+"\n"), s.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+	if n := len(remote.signRequests()); n != 1 {
+		t.Fatalf("push asked to sign %d times after a refusal, want 1", n)
+	}
+	if n := len(remote.putKeys()); n != 0 {
+		t.Fatalf("%d uploads with the wrong code", n)
+	}
+	if got, _ := os.ReadFile(s.journalPath()); string(got) != string(journal) {
+		t.Fatal("refused uploads left the journal")
+	}
+}
+
+func TestPushSendsItsCodeOnEverySignRequest(t *testing.T) {
+	captureLogs(t)
+	remote := newFakeCache(t)
+	s := newStore(t)
+	for i := range maxSignKeys + 1 {
+		outputID, size := writeObject(t, s, fmt.Sprintf("coded output %d", i))
+		if err := s.appendJournal(journalRecord{actionID: cacheID(fmt.Sprint("coded", i)), entry: entry{outputID: outputID, size: size, time: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+	codes := remote.signPushCodes()
+	if len(codes) != 4 {
+		t.Fatalf("%d sign requests, want 4", len(codes))
+	}
+	for i, code := range codes {
+		if code != testPushCode {
+			t.Errorf("sign request %d carried push code %q", i, code)
+		}
+	}
+}
+
 func TestPushWithoutJournalExitsZero(t *testing.T) {
 	remote := newFakeCache(t)
 	s := newStore(t)
-	if code := runPush(remote.getenv, s.dir); code != 0 {
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 	if n := len(remote.signRequests()) + remote.requestCount(); n != 0 {
@@ -157,7 +236,7 @@ func TestPushStopsWhenTheCacheRefusesUploads(t *testing.T) {
 	if err := os.WriteFile(s.journalPath(), []byte(journal.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code := runPush(remote.getenv, s.dir); code != 0 {
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 	if n := len(remote.signRequests()); n != 1 {
@@ -182,7 +261,7 @@ func TestPushSignsAtMostTheKeyLimitPerRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if code := runPush(remote.getenv, s.dir); code != 0 {
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 	var sizes []int

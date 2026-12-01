@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +22,10 @@ const (
 	pushParallelism = 16
 	pushRetries     = 2
 	pushTimeout     = 2 * time.Minute
+	maxPushCode     = 128
 )
+
+var pushCodeFormat = regexp.MustCompile(`^[0-9a-f]{32,128}$`)
 
 type uploadResult int
 
@@ -52,7 +57,7 @@ type pendingUpload struct {
 	open   func() (io.ReadCloser, error)
 }
 
-func runPush(getenv func(string) string, dir string) int {
+func runPush(getenv func(string) string, stdin io.Reader, dir string) int {
 	start := time.Now()
 	c, err := clientFromEnv(getenv, pushParallelism)
 	if err == nil && c == nil {
@@ -64,6 +69,10 @@ func runPush(getenv func(string) string, dir string) int {
 	}
 	if dir == "" {
 		logf("push: BLAXEL_GOCACHE_DIR is required")
+		return 1
+	}
+	if c.push, err = readPushCode(stdin); err != nil {
+		logf("push: %v", err)
 		return 1
 	}
 	s, err := openStore(dir)
@@ -105,6 +114,18 @@ func runPush(getenv func(string) string, dir string) int {
 	logf("push: uploaded=%d failed=%d skipped=%d bytes=%d seconds=%.2f",
 		p.uploaded.Load(), p.failed.Load(), skipped, p.bytes.Load(), time.Since(start).Seconds())
 	return 0
+}
+
+func readPushCode(stdin io.Reader) (string, error) {
+	line, err := bufio.NewReader(io.LimitReader(stdin, maxPushCode+1)).ReadString('\n')
+	if err != nil {
+		return "", errors.New("no push code on stdin")
+	}
+	code := strings.TrimSuffix(line, "\n")
+	if !pushCodeFormat.MatchString(code) {
+		return "", errors.New("the push code on stdin is not valid")
+	}
+	return code, nil
 }
 
 func planPush(journal []byte) pushPlan {

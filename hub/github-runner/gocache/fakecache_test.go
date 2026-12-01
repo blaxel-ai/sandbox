@@ -24,11 +24,13 @@ const (
 	testSignHost    = "controlplane.test"
 	testSignPath    = "/v0/webhook/github/runners/cache"
 	testTokenHeader = "X-Blaxel-Runner-Cache"
+	testPushHeader  = "X-Blaxel-Runner-Push"
 	testToken       = "runner-cache-token"
 	testPrefix      = "pfx/"
 )
 
 var (
+	testPushCode       = strings.Repeat("5e", 32)
 	testSigningKey     = []byte("fake-store-signing-key")
 	testCacheKeyFormat = regexp.MustCompile(`^[ao]/[0-9a-f]{64}$`)
 )
@@ -44,6 +46,7 @@ type fakeCache struct {
 	puts          []string
 	requests      int
 	signs         []signRequest
+	pushCodes     []string
 	inject        func(method, key string, attempt int) int
 	signStatus    func(signRequest) int
 	signGate      chan struct{}
@@ -95,11 +98,16 @@ func (f *fakeCache) serveSign(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	push := r.Header.Get(testPushHeader)
 	f.mu.Lock()
 	f.signs = append(f.signs, request)
+	f.pushCodes = append(f.pushCodes, push)
 	status := 0
 	if f.signStatus != nil {
 		status = f.signStatus(request)
+	}
+	if status == 0 && (len(request.Put) > 0 || push != "") && push != testPushCode {
+		status = http.StatusForbidden
 	}
 	gate := f.signGate
 	f.mu.Unlock()
@@ -226,6 +234,16 @@ func (f *fakeCache) requestCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.requests
+}
+
+func (f *fakeCache) signPushCodes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.pushCodes...)
+}
+
+func pushStdin() io.Reader {
+	return strings.NewReader(testPushCode + "\n")
 }
 
 func (f *fakeCache) signRequests() []signRequest {

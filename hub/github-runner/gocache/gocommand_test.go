@@ -23,13 +23,14 @@ func TestGoCommandUsesLocalCacheThenPushedRemote(t *testing.T) {
 	checkJournal(t, first)
 
 	remote := newFakeCache(t)
-	if code := runPush(remote.getenv, first); code != 0 {
+	if code := runPush(remote.getenv, pushStdin(), first); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 	if data, _ := os.ReadFile(filepath.Join(first, "journal")); len(data) > 0 {
 		t.Fatalf("journal still has lines after a clean push:\n%s", data)
 	}
 	pushed := remote.requestCount()
+	pushSigns := len(remote.signPushCodes())
 
 	fresh := t.TempDir()
 	out := runGoTest(t, module, bin, fresh, remote.env())
@@ -38,6 +39,11 @@ func TestGoCommandUsesLocalCacheThenPushedRemote(t *testing.T) {
 	}
 	if remote.requestCount() == pushed {
 		t.Fatal("fresh dir never read the remote")
+	}
+	for _, code := range remote.signPushCodes()[pushSigns:] {
+		if code != "" {
+			t.Fatal("a job's cache reads carried a push code")
+		}
 	}
 	if data, err := os.ReadFile(filepath.Join(fresh, "journal")); err == nil && len(data) > 0 {
 		t.Fatalf("remote hits were journaled:\n%s", data)
