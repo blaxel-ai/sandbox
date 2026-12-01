@@ -1,7 +1,6 @@
 package archive
 
 import (
-	"encoding/xml"
 	"fmt"
 	"net"
 	"net/http"
@@ -103,9 +102,12 @@ func isUniqueLocal(ip net.IP) bool {
 	return ip6[0]&0xfe == 0xfc
 }
 
-// storageErrorCode is an S3 error code ("SignatureDoesNotMatch", "NoSuchUpload")
-// shaped as one: letters and digits, nothing a page could be read through.
-var storageErrorCode = regexp.MustCompile(`^[A-Za-z0-9.]{1,64}$`)
+// storageErrorCode finds the code of an S3 error document ("SignatureDoesNotMatch",
+// "NoSuchUpload"), shaped as one: letters and digits, nothing a page could be
+// read through. It is matched in the raw answer rather than by parsing it, so
+// a long document cut by the read limit (a SignatureDoesNotMatch quotes the
+// whole string to sign) still gives its code, which comes first.
+var storageErrorCode = regexp.MustCompile(`^\s*(?:<\?xml[^>]*\?>\s*)?<Error>\s*<Code>([A-Za-z0-9.]{1,64})</Code>`)
 
 // rejection is the error a transfer reports when the storage answered with
 // something it cannot use. The answer itself is neither returned nor logged
@@ -115,12 +117,8 @@ var storageErrorCode = regexp.MustCompile(`^[A-Za-z0-9.]{1,64}$`)
 // and, from an S3 error document, its code are kept. Dropping the rest also
 // drops what an S3 SignatureDoesNotMatch quotes back of the presigned URL.
 func rejection(what string, status int, answer []byte) error {
-	var document struct {
-		XMLName xml.Name `xml:"Error"`
-		Code    string   `xml:"Code"`
-	}
-	if xml.Unmarshal(answer, &document) == nil && storageErrorCode.MatchString(document.Code) {
-		return fmt.Errorf("%s with status %d: %s", what, status, document.Code)
+	if code := storageErrorCode.FindSubmatch(answer); code != nil {
+		return fmt.Errorf("%s with status %d: %s", what, status, code[1])
 	}
 	return fmt.Errorf("%s with status %d", what, status)
 }

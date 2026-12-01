@@ -191,3 +191,22 @@ func TestAnUnusableStorageAnswerIsNotReturnedToTheCaller(t *testing.T) {
 		}
 	}
 }
+
+// A SignatureDoesNotMatch quotes the whole string to sign, so the document is
+// cut by the read limit; its code, which comes first, must still be reported.
+func TestALongStorageErrorKeepsItsCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+			"<Error><Code>SignatureDoesNotMatch</Code><StringToSign>" + strings.Repeat("A", 8192) + "</StringToSign></Error>"))
+	}))
+	defer server.Close()
+
+	_, err := uploadPart(context.Background(), server.URL, 4, strings.NewReader("part"))
+	if err == nil || !strings.Contains(err.Error(), "403: SignatureDoesNotMatch") {
+		t.Fatalf("expected the S3 code to be reported, got %v", err)
+	}
+	if strings.Contains(err.Error(), "AAAA") {
+		t.Fatalf("the error carries the answer: %v", err)
+	}
+}
