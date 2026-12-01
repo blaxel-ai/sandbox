@@ -6,15 +6,46 @@ unset JIT_CONFIG
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
-home=${HOME:-/root}
+home=/root
+
+parent_of() {
+  awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
+}
+
+kept_processes() {
+  keep=" 1 "
+  pid=$$
+  while [ "${pid:-1}" -gt 1 ]; do
+    keep="$keep$pid "
+    pid=$(parent_of "$pid")
+  done
+  if daemon=$(cat /var/run/docker.pid 2>/dev/null) && [ -n "$daemon" ]; then
+    keep="$keep$daemon "
+    loop=$(parent_of "$daemon")
+    if [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
+      [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
+      keep="$keep$loop "
+    fi
+  fi
+  if containerd=$(cat /var/run/docker/containerd/containerd.pid 2>/dev/null) && [ -n "$containerd" ]; then
+    keep="$keep$containerd "
+  fi
+  echo "$keep"
+}
 
 stop_job_processes() {
-  for proc in /proc/[0-9]*; do
-    pid=${proc#/proc/}
-    if [ "$pid" != "$$" ] &&
-      { tr '\0' '\n' <"$proc/environ"; } 2>/dev/null | grep -q -e '^RUNNER_TRACKING_ID=.' -e '^GITHUB_ACTIONS='; then
-      kill -9 "$pid" 2>/dev/null || true
-    fi
+  keep=$(kept_processes)
+  passes=0
+  while [ "$passes" -lt 5 ]; do
+    passes=$((passes + 1))
+    stopped=0
+    for proc in /proc/[0-9]*; do
+      pid=${proc#/proc/}
+      case "$keep" in *" $pid "*) continue ;; esac
+      readlink "$proc/exe" >/dev/null 2>&1 || continue
+      kill -9 "$pid" 2>/dev/null && stopped=1
+    done
+    [ "$stopped" = 1 ] || break
   done
 }
 
@@ -25,18 +56,59 @@ clear_docker() {
   docker volume prune -af >/dev/null || true
 }
 
+keep_git_config() {
+  awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    /^[ \t]*\[/ {
+      header = trim($0)
+      section = ""
+      if (header == "[core]") section = "core"
+      else if (header ~ /^\[remote "[A-Za-z0-9._-]+"\]$/) section = "remote"
+      else if (header ~ /^\[branch "[A-Za-z0-9._\/-]+"\]$/) section = "branch"
+      else if (tolower(header) ~ /^\[[ \t]*extensions/) exit 3
+      printed = 0
+      next
+    }
+    {
+      eq = index($0, "=")
+      if (section == "" || eq == 0) next
+      key = tolower(trim(substr($0, 1, eq - 1)))
+      value = trim(substr($0, eq + 1))
+      ok = 0
+      if (section == "core") ok = key ~ /^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)$/ && value ~ /^[a-z0-9]+$/
+      if (section == "remote") ok = (key == "url" && value ~ /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?\/[A-Za-z0-9._\/-]*$/) || (key == "fetch" && value ~ /^\+?refs\/[A-Za-z0-9._\/*-]+:refs\/[A-Za-z0-9._\/*-]+$/)
+      if (section == "branch") ok = (key == "remote" && value ~ /^[A-Za-z0-9._-]+$/) || (key == "merge" && value ~ /^refs\/[A-Za-z0-9._\/-]+$/)
+      if (!ok) next
+      if (!printed) { print header; printed = 1 }
+      print "\t" key " = " value
+    }
+  ' "$1/config" >"$1/config.kept" && mv -f "$1/config.kept" "$1/config"
+}
+
+present() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+
 clear_checkouts() {
+  [ ! -L "$base/work" ] || rm -f "$base/work"
   [ -d "$base/work" ] || return 0
+  find "$base/work" -mindepth 1 -maxdepth 8 \( -name node_modules -o -name _temp -o -name _actions -o -name _tool \) -prune -o \
+    -type l -exec rm -f {} + 2>/dev/null || true
   find "$base/work" -maxdepth 8 \( -name node_modules -o -name _temp -o -name _actions -o -name _tool \) -prune -o \
-    -name .git \( -type d -o -type f \) -prune -print 2>/dev/null |
-    while read -r git_path; do
-      tree=${git_path%/.git}
-      git_dir=$(git -c safe.directory='*' -C "$tree" rev-parse --absolute-git-dir 2>/dev/null) &&
-        rm -rf "$git_dir/hooks"
-      git -c safe.directory='*' -C "$tree" config --local --get-regexp '^(http\..*\.extraheader|core\.hookspath|core\.fsmonitor)$' 2>/dev/null |
-        while read -r key _; do
-          git -c safe.directory='*' -C "$tree" config --local --unset-all "$key" || true
-        done
+    -name .git \( -type d -o -type f -o -type l \) -prune -print 2>/dev/null |
+    while IFS= read -r git_dir; do
+      case "$git_dir" in
+        */../* | */./*) continue ;;
+        "$base/work/"*/.git) ;;
+        *) continue ;;
+      esac
+      if [ -d "$git_dir" ] && [ ! -L "$git_dir" ] && [ -f "$git_dir/config" ] && [ ! -L "$git_dir/config" ] &&
+        ! present "$git_dir/modules" && ! present "$git_dir/worktrees" && ! present "$git_dir/config.worktree" &&
+        ! present "$git_dir/commondir"; then
+        rm -rf "$git_dir/hooks" "$git_dir/info" "$git_dir/config.kept"
+        keep_git_config "$git_dir" && continue
+      fi
+      rm -rf "${git_dir%/.git}"
     done
 }
 
@@ -44,11 +116,8 @@ clear_files() {
   find /tmp /var/tmp /dev/shm -mindepth 1 -maxdepth 1 \
     ! -path /tmp/runner ! -path /tmp/multipart-uploads ! -name 'sandbox-api-*' \
     -exec rm -rf {} + 2>/dev/null || true
-  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag \
-    "$home/.docker/config.json" "$home/.git-credentials" "$home/.gitconfig" "$home/.netrc" \
-    "$home/.npmrc" "$home/.yarnrc.yml" "$home/.pypirc" "$home/.aws" "$home/.azure" \
-    "$home/.config/gcloud" "$home/.config/gh" "$home/.kube" "$home/.ssh" \
-    "$home/.cargo/credentials" "$home/.cargo/credentials.toml" "$home/.terraform.d/credentials.tfrc.json"
+  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag /etc/gitconfig "$home"
+  mkdir -m 700 "$home"
 }
 
 link_tools() {
@@ -75,7 +144,16 @@ stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
+git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
 mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
+reused=false
+if present "$base/.used"; then
+  reused=true
+  rm -rf "$base/.used"
+fi
+: >"$base/.used"
+rm -rf /var/run/blaxel-runner
+printf '%s %s\n' "$base" "$reused" >/var/run/blaxel-runner
 if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
@@ -83,7 +161,7 @@ fi
 link_tools
 
 cd /actions-runner
-if [ ! -L _work ]; then
+if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
   rm -rf _work
   ln -s "$base/work" _work
 fi
