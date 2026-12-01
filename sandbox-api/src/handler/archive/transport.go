@@ -1,9 +1,11 @@
 package archive
 
 import (
+	"encoding/xml"
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +32,15 @@ const (
 // request context carries transferTimeout for that. The transport honors the
 // HTTP(S)_PROXY of the environment: a sandbox whose egress is locked down to
 // its proxy reaches the storage through it or not at all.
+//
+// Redirects are never followed. The URLs are caller supplied, so a redirect
+// would let whoever answers them send this API anywhere the dial guard allows,
+// loopback included, and a 303 turns the completion POST into a GET of the
+// sandbox's own API. Presigned S3 URLs do not redirect: their SigV4 signature
+// covers the host, so a redirected request would be refused anyway. A 3xx is
+// returned as the answer and reported as a rejected transfer.
 var transferClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
@@ -91,4 +101,26 @@ func isUniqueLocal(ip net.IP) bool {
 		return false
 	}
 	return ip6[0]&0xfe == 0xfc
+}
+
+// storageErrorCode is an S3 error code ("SignatureDoesNotMatch", "NoSuchUpload")
+// shaped as one: letters and digits, nothing a page could be read through.
+var storageErrorCode = regexp.MustCompile(`^[A-Za-z0-9.]{1,64}$`)
+
+// rejection is the error a transfer reports when the storage answered with
+// something it cannot use. The answer itself is neither returned nor logged
+// (the sandbox's logs are readable from the sandbox): the URL is the caller's,
+// so the body is whatever the server it points at chose to send, and passing
+// it on would make this API read pages on the caller's behalf. Only the status
+// and, from an S3 error document, its code are kept. Dropping the rest also
+// drops what an S3 SignatureDoesNotMatch quotes back of the presigned URL.
+func rejection(what string, status int, answer []byte) error {
+	var document struct {
+		XMLName xml.Name `xml:"Error"`
+		Code    string   `xml:"Code"`
+	}
+	if xml.Unmarshal(answer, &document) == nil && storageErrorCode.MatchString(document.Code) {
+		return fmt.Errorf("%s with status %d: %s", what, status, document.Code)
+	}
+	return fmt.Errorf("%s with status %d", what, status)
 }
