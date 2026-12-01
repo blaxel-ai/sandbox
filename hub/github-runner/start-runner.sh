@@ -6,7 +6,7 @@ unset JIT_CONFIG
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
-home=${HOME:-/root}
+home=/root
 
 parent_of() {
   awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
@@ -116,12 +116,8 @@ clear_files() {
   find /tmp /var/tmp /dev/shm -mindepth 1 -maxdepth 1 \
     ! -path /tmp/runner ! -path /tmp/multipart-uploads ! -name 'sandbox-api-*' \
     -exec rm -rf {} + 2>/dev/null || true
-  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag \
-    "$home/.docker/config.json" "$home/.git-credentials" "$home/.gitconfig" "$home/.netrc" \
-    "$home/.config/git" /etc/gitconfig \
-    "$home/.npmrc" "$home/.yarnrc.yml" "$home/.pypirc" "$home/.aws" "$home/.azure" \
-    "$home/.config/gcloud" "$home/.config/gh" "$home/.kube" "$home/.ssh" \
-    "$home/.cargo/credentials" "$home/.cargo/credentials.toml" "$home/.terraform.d/credentials.tfrc.json"
+  rm -rf "$base/tmp" "$base/work/_temp" "$base/work/_actions" /actions-runner/_diag /etc/gitconfig "$home"
+  mkdir -m 700 "$home"
 }
 
 tries=0
@@ -140,6 +136,12 @@ clear_checkouts
 clear_files
 git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
 mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
+reused=false
+if present "$base/.used"; then
+  reused=true
+  rm -rf "$base/.used"
+fi
+: >"$base/.used"
 if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
@@ -165,6 +167,7 @@ exec env -i "$@" \
   DEBIAN_FRONTEND=noninteractive \
   RUNNER_ALLOW_RUNASROOT=1 \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
+  BLAXEL_RUNNER_REUSED="$reused" \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
   TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" \
