@@ -59,13 +59,18 @@ if [ -n "$head_repo" ]; then
   fi
 fi
 
-if trusted_run; then
-  : >"$runner/.trusted"
-elif [ -e "$runner/.trusted" ]; then
-  echo "This job does not come from the default branch, but it landed on a sandbox kept for default-branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox." >&2
-  exit 1
-elif [ "$reused" != false ]; then
-  clear_reused
+if [ -e "$runner/.trusted" ]; then
+  if ! trusted_run; then
+    echo "This job does not come from the default branch, but it landed on a sandbox kept for default-branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox." >&2
+    exit 1
+  fi
+else
+  if [ "$reused" != false ]; then
+    clear_reused
+  fi
+  if trusted_run; then
+    : >"$runner/.trusted"
+  fi
 fi
 trim_go_build_cache
 mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
