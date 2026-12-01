@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -11,9 +12,7 @@ import (
 )
 
 func TestPushUploadsOutputsBeforeEntriesAndKeepsFailures(t *testing.T) {
-	previousBackoff := pushRetryBackoff
-	pushRetryBackoff = time.Millisecond
-	t.Cleanup(func() { pushRetryBackoff = previousBackoff })
+	fastRetries(t)
 	logs := captureLogs(t)
 	s := newStore(t)
 	now := time.Now()
@@ -33,7 +32,7 @@ func TestPushUploadsOutputsBeforeEntriesAndKeepsFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	remote := newFakeS3(t, "bkt")
+	remote := newFakeCache(t)
 	remote.inject = func(method, key string, attempt int) int {
 		switch {
 		case key == "pfx/o/"+refused:
@@ -49,10 +48,19 @@ func TestPushUploadsOutputsBeforeEntriesAndKeepsFailures(t *testing.T) {
 		}
 	}
 
-	if code := runPush(strings.NewReader(credentialsJSON(t, remote.URL, "pfx/")), s.dir); code != 0 {
+	if code := runPush(remote.getenv, s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 
+	signs := remote.signRequests()
+	if len(signs) != 2 || len(signs[0].Put) != 2 || len(signs[1].Put) != 2 {
+		t.Fatalf("sign requests are %+v, want the two outputs then the two entries", signs)
+	}
+	for _, u := range signs[0].Put {
+		if !strings.HasPrefix(u.Key, "o/") {
+			t.Errorf("the first sign request holds %s, want outputs only", u.Key)
+		}
+	}
 	puts := remote.putKeys()
 	wantAttempts := map[string]int{
 		"pfx/o/" + shared:                      1,
@@ -96,43 +104,99 @@ func TestPushUploadsOutputsBeforeEntriesAndKeepsFailures(t *testing.T) {
 	if !strings.Contains(out, "uploaded=3 failed=1 skipped=2") {
 		t.Errorf("summary missing or wrong:\n%s", out)
 	}
-	if strings.Contains(out, testSecretAccessKey) || strings.Contains(out, testSessionToken) {
-		t.Errorf("logs contain key material:\n%s", out)
+	if strings.Contains(out, testToken) || strings.Contains(out, "sig=") || strings.Contains(out, remote.store.URL) {
+		t.Errorf("logs contain a token or a signed URL:\n%s", out)
 	}
 }
 
-func TestPushRejectsBadCredentialsBeforeAnyRequest(t *testing.T) {
+func TestPushNeedsTheCacheURLAndAProxyBeforeAnyRequest(t *testing.T) {
 	captureLogs(t)
-	remote := newFakeS3(t, "bkt")
+	remote := newFakeCache(t)
 	s := newStore(t)
 	outputID, size := writeObject(t, s, "pending output")
 	if err := s.appendJournal(journalRecord{actionID: cacheID("pending"), entry: entry{outputID: outputID, size: size, time: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
-	inputs := []string{
-		"",
-		"{not json",
-		`{"bucket":"bkt","region":"us-east-1"}`,
-		credentialsJSON(t, remote.URL, "pfx/") + strings.Repeat(" ", maxCredentialBytes),
+	envs := []map[string]string{
+		nil,
+		{"BLAXEL_CACHE_PROXY": remote.proxy.URL},
+		{"BLAXEL_CACHE_URL": remote.env()["BLAXEL_CACHE_URL"]},
+		{"BLAXEL_CACHE_URL": "not a url", "BLAXEL_CACHE_PROXY": remote.proxy.URL},
 	}
-	for _, input := range inputs {
-		if code := runPush(strings.NewReader(input), s.dir); code != 1 {
-			t.Errorf("push with %.40q exited %d, want 1", input, code)
+	for _, env := range envs {
+		if code := runPush(func(name string) string { return env[name] }, s.dir); code != 1 {
+			t.Errorf("push with %v exited %d, want 1", env, code)
 		}
 	}
-	if n := remote.requestCount(); n != 0 {
-		t.Fatalf("remote got %d requests", n)
+	if n := len(remote.signRequests()) + remote.requestCount(); n != 0 {
+		t.Fatalf("the cache got %d requests", n)
 	}
 }
 
 func TestPushWithoutJournalExitsZero(t *testing.T) {
-	remote := newFakeS3(t, "bkt")
+	remote := newFakeCache(t)
 	s := newStore(t)
-	if code := runPush(strings.NewReader(credentialsJSON(t, remote.URL, "pfx/")), s.dir); code != 0 {
+	if code := runPush(remote.getenv, s.dir); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
-	if n := remote.requestCount(); n != 0 {
-		t.Fatalf("remote got %d requests", n)
+	if n := len(remote.signRequests()) + remote.requestCount(); n != 0 {
+		t.Fatalf("the cache got %d requests", n)
+	}
+}
+
+func TestPushStopsWhenTheCacheRefusesUploads(t *testing.T) {
+	logs := captureLogs(t)
+	remote := newFakeCache(t)
+	remote.signStatus = func(signRequest) int { return http.StatusForbidden }
+	s := newStore(t)
+	var journal strings.Builder
+	for i := range maxSignKeys + 10 {
+		outputID, size := writeObject(t, s, fmt.Sprintf("output %d", i))
+		fmt.Fprintln(&journal, journalRecord{actionID: cacheID(fmt.Sprint(i)), entry: entry{outputID: outputID, size: size, time: time.Now()}})
+	}
+	if err := os.WriteFile(s.journalPath(), []byte(journal.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := runPush(remote.getenv, s.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+	if n := len(remote.signRequests()); n != 1 {
+		t.Fatalf("push asked to sign %d times after a refusal, want 1", n)
+	}
+	if got, _ := os.ReadFile(s.journalPath()); string(got) != journal.String() {
+		t.Fatal("refused uploads left the journal")
+	}
+	if out := readLogs(logs); strings.Count(out, "\n") != 2 || !strings.Contains(out, fmt.Sprintf("uploaded=0 failed=%d", maxSignKeys+10)) {
+		t.Fatalf("want one refusal line and the summary, got:\n%s", out)
+	}
+}
+
+func TestPushSignsAtMostTheKeyLimitPerRequest(t *testing.T) {
+	captureLogs(t)
+	remote := newFakeCache(t)
+	s := newStore(t)
+	total := maxSignKeys + 44
+	for i := range total {
+		outputID, size := writeObject(t, s, fmt.Sprintf("chunked output %d", i))
+		if err := s.appendJournal(journalRecord{actionID: cacheID(fmt.Sprint("chunk", i)), entry: entry{outputID: outputID, size: size, time: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := runPush(remote.getenv, s.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+	var sizes []int
+	for _, sign := range remote.signRequests() {
+		sizes = append(sizes, len(sign.Put))
+	}
+	if fmt.Sprint(sizes) != fmt.Sprint([]int{maxSignKeys, 44, maxSignKeys, 44}) {
+		t.Fatalf("sign request sizes are %v", sizes)
+	}
+	if n := len(remote.putKeys()); n != 2*total {
+		t.Fatalf("%d uploads, want %d", n, 2*total)
+	}
+	if data, _ := os.ReadFile(s.journalPath()); len(data) > 0 {
+		t.Fatal("journal still has lines after a clean push")
 	}
 }
 

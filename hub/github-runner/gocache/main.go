@@ -11,7 +11,7 @@ func main() {
 	case len(os.Args) == 1:
 		os.Exit(serve(os.Stdin, os.Stdout, os.Getenv))
 	case len(os.Args) == 2 && os.Args[1] == "push":
-		os.Exit(runPush(os.Stdin, pushDir(os.Getenv, isDir)))
+		os.Exit(runPush(os.Getenv, pushDir(os.Getenv, isDir)))
 	}
 	fmt.Fprintln(os.Stderr, "usage: blaxel-gocache [push]")
 	os.Exit(2)

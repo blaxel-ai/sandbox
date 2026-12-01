@@ -18,26 +18,47 @@ const (
 	maxRemoteFailures = 5
 	maxRemoteDenials  = 64
 	maxRemoteFetches  = 32
+	maxSignCalls      = 4
 	maxEntryBytes     = 1 << 10
 )
 
 type remote struct {
-	bucket   *bucket
+	client   *client
+	signer   *batcher
 	slots    chan struct{}
 	failures atomic.Int32
 	denials  atomic.Int32
 	disabled atomic.Bool
 }
 
+type signFailure struct {
+	err error
+}
+
+func (e signFailure) Error() string { return e.err.Error() }
+func (e signFailure) Unwrap() error { return e.err }
+
 func remoteFromEnv(getenv func(string) string) *remote {
-	config := bucketConfigFromEnv(getenv)
-	if !config.complete() {
+	c, err := clientFromEnv(getenv, maxRemoteFetches)
+	if err != nil {
+		logf("remote cache off: %v", err)
 		return nil
 	}
-	return &remote{
-		bucket: newBucket(config, maxRemoteFetches),
-		slots:  make(chan struct{}, maxRemoteFetches),
+	if c == nil {
+		return nil
 	}
+	r := &remote{client: c, slots: make(chan struct{}, maxRemoteFetches)}
+	r.signer = newBatcher(maxSignCalls, maxSignKeys, r.signGets)
+	return r
+}
+
+func (r *remote) signGets(keys []string) (map[string]string, error) {
+	answer, err := r.client.sign(signRequest{Get: keys})
+	if err != nil {
+		r.record(err)
+		return nil, signFailure{err}
+	}
+	return answer.Get, nil
 }
 
 func (r *remote) fetch(actionID string, s *store) (entry, string, bool) {
@@ -47,7 +68,10 @@ func (r *remote) fetch(actionID string, s *store) (entry, string, bool) {
 		return entry{}, "", false
 	}
 	e, path, err := r.download(actionID, s)
-	r.record(err)
+	var signErr signFailure
+	if !errors.As(err, &signErr) {
+		r.record(err)
+	}
 	if err != nil {
 		return entry{}, "", false
 	}
@@ -76,9 +100,14 @@ func (r *remote) download(actionID string, s *store) (entry, string, error) {
 }
 
 func (r *remote) readEntry(actionID string) (string, error) {
+	key := "a/" + actionID
+	signedURL, err := r.signer.url(key)
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), entryTimeout)
 	defer cancel()
-	body, err := r.get(ctx, "a/"+actionID)
+	body, err := r.get(ctx, key, signedURL)
 	if err != nil {
 		return "", err
 	}
@@ -88,9 +117,14 @@ func (r *remote) readEntry(actionID string) (string, error) {
 }
 
 func (r *remote) downloadObject(e entry, s *store) (string, error) {
+	key := "o/" + e.outputID
+	signedURL, err := r.signer.url(key)
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), bodyTimeout)
 	defer cancel()
-	body, err := r.get(ctx, "o/"+e.outputID)
+	body, err := r.get(ctx, key, signedURL)
 	if err != nil {
 		return "", err
 	}
@@ -120,22 +154,29 @@ func (r *remote) downloadObject(e entry, s *store) (string, error) {
 	return s.commitObject(f.Name(), e.outputID, e.size)
 }
 
-func (r *remote) get(ctx context.Context, key string) (io.ReadCloser, error) {
-	body, err := r.bucket.get(ctx, key)
-	if err == nil {
+func (r *remote) get(ctx context.Context, key, signedURL string) (io.ReadCloser, error) {
+	body, err := r.client.get(ctx, signedURL)
+	switch {
+	case err == nil:
 		r.denials.Store(0)
+		return body, nil
+	case errors.Is(err, errNotFound):
+		return nil, err
+	default:
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
-	return body, err
 }
 
 func (r *remote) record(err error) {
 	switch {
 	case err == nil, errors.Is(err, errNotFound):
 		r.failures.Store(0)
+	case errors.Is(err, errCacheOff):
+		r.disable("the build cache answered that it is off")
 	case errors.Is(err, errForbidden):
 		r.failures.Store(0)
 		if r.denials.Add(1) >= maxRemoteDenials {
-			r.disable(fmt.Sprintf("%d consecutive access denied answers, the read credentials may have expired", maxRemoteDenials))
+			r.disable(fmt.Sprintf("%d access denied answers in a row", maxRemoteDenials))
 		}
 	default:
 		if r.failures.Add(1) >= maxRemoteFailures {

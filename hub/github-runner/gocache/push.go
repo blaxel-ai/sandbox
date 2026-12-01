@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,13 +17,10 @@ import (
 )
 
 const (
-	pushParallelism    = 16
-	pushRetries        = 2
-	pushTimeout        = 2 * time.Minute
-	maxCredentialBytes = 64 << 10
+	pushParallelism = 16
+	pushRetries     = 2
+	pushTimeout     = 2 * time.Minute
 )
-
-var pushRetryBackoff = 500 * time.Millisecond
 
 type uploadResult int
 
@@ -41,16 +38,26 @@ type pushPlan struct {
 }
 
 type pusher struct {
-	bucket   *bucket
+	client   *client
 	store    *store
+	refused  error
 	uploaded atomic.Int64
 	failed   atomic.Int64
 	bytes    atomic.Int64
 }
 
-func runPush(in io.Reader, dir string) int {
+type pendingUpload struct {
+	id     string
+	upload upload
+	open   func() (io.ReadCloser, error)
+}
+
+func runPush(getenv func(string) string, dir string) int {
 	start := time.Now()
-	config, err := readBucketConfig(in)
+	c, err := clientFromEnv(getenv, pushParallelism)
+	if err == nil && c == nil {
+		err = errors.New("BLAXEL_CACHE_URL is required")
+	}
 	if err != nil {
 		logf("push: %v", err)
 		return 1
@@ -73,7 +80,7 @@ func runPush(in io.Reader, dir string) int {
 	if len(plan.lines) == 0 && len(plan.malformed) == 0 {
 		return 0
 	}
-	p := &pusher{bucket: newBucket(config, pushParallelism), store: s}
+	p := &pusher{client: c, store: s}
 	outputs := p.uploadOutputs(plan.outputs)
 	actions := p.uploadActions(plan.actions, outputs)
 	done := map[string]bool{}
@@ -98,24 +105,6 @@ func runPush(in io.Reader, dir string) int {
 	logf("push: uploaded=%d failed=%d skipped=%d bytes=%d seconds=%.2f",
 		p.uploaded.Load(), p.failed.Load(), skipped, p.bytes.Load(), time.Since(start).Seconds())
 	return 0
-}
-
-func readBucketConfig(in io.Reader) (bucketConfig, error) {
-	data, err := io.ReadAll(io.LimitReader(in, maxCredentialBytes+1))
-	if err != nil {
-		return bucketConfig{}, fmt.Errorf("read credentials from stdin: %w", err)
-	}
-	if len(data) > maxCredentialBytes {
-		return bucketConfig{}, fmt.Errorf("credentials on stdin are over %d bytes", maxCredentialBytes)
-	}
-	var config bucketConfig
-	if json.Unmarshal(data, &config) != nil {
-		return bucketConfig{}, errors.New("credentials on stdin are not a JSON object")
-	}
-	if !config.complete() {
-		return bucketConfig{}, errors.New("credentials need bucket, region, prefix, accessKeyId and secretAccessKey")
-	}
-	return config, nil
 }
 
 func planPush(journal []byte) pushPlan {
@@ -145,95 +134,115 @@ func planPush(journal []byte) pushPlan {
 }
 
 func (p *pusher) uploadOutputs(outputs map[string]int64) map[string]uploadResult {
-	ids := make([]string, 0, len(outputs))
-	for id := range outputs {
-		ids = append(ids, id)
+	results := make(map[string]uploadResult, len(outputs))
+	pending := make([]pendingUpload, 0, len(outputs))
+	for outputID, size := range outputs {
+		path, ok := p.store.object(outputID, size)
+		if !ok {
+			results[outputID] = uploadStale
+			continue
+		}
+		pending = append(pending, pendingUpload{
+			id:     outputID,
+			upload: upload{Key: "o/" + outputID, Size: size, SHA256: outputID},
+			open:   func() (io.ReadCloser, error) { return os.Open(path) },
+		})
 	}
-	return inParallel(ids, func(outputID string) uploadResult {
-		return p.uploadOutput(outputID, outputs[outputID])
-	})
+	maps.Copy(results, p.uploadAll(pending))
+	return results
 }
 
 func (p *pusher) uploadActions(actions map[string]journalRecord, outputs map[string]uploadResult) map[string]uploadResult {
-	ids := make([]string, 0, len(actions))
-	for id := range actions {
-		ids = append(ids, id)
-	}
-	return inParallel(ids, func(actionID string) uploadResult {
-		record := actions[actionID]
+	results := make(map[string]uploadResult, len(actions))
+	pending := make([]pendingUpload, 0, len(actions))
+	for actionID, record := range actions {
 		if result := outputs[record.entry.outputID]; result != uploadDone {
-			return result
+			results[actionID] = result
+			continue
 		}
-		return p.uploadAction(record)
-	})
-}
-
-func (p *pusher) uploadOutput(outputID string, size int64) uploadResult {
-	path, ok := p.store.object(outputID, size)
-	if !ok {
-		return uploadStale
+		body := []byte(record.entry.String())
+		sum := sha256.Sum256(body)
+		pending = append(pending, pendingUpload{
+			id:     actionID,
+			upload: upload{Key: "a/" + actionID, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])},
+			open:   func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+		})
 	}
-	sum, _ := hex.DecodeString(outputID)
-	key := "o/" + outputID
-	return p.record(key, size, withRetries(func(ctx context.Context) error {
-		f, err := os.Open(path)
+	maps.Copy(results, p.uploadAll(pending))
+	return results
+}
+
+func (p *pusher) uploadAll(pending []pendingUpload) map[string]uploadResult {
+	results := make(map[string]uploadResult, len(pending))
+	for chunk := range slices.Chunk(pending, maxSignKeys) {
+		targets, err := p.sign(chunk)
 		if err != nil {
-			return err
+			p.failed.Add(int64(len(chunk)))
+			for _, item := range chunk {
+				results[item.id] = uploadFailed
+			}
+			continue
 		}
-		defer f.Close()
-		return p.bucket.put(ctx, key, f, size, sum)
-	}))
+		maps.Copy(results, inParallel(chunk, func(item pendingUpload) uploadResult {
+			target, ok := targets[item.upload.Key]
+			if !ok {
+				return p.record(item.upload, errors.New("the build cache did not sign this upload"))
+			}
+			return p.record(item.upload, withRetries(pushRetries, pushTimeout, func(ctx context.Context) error {
+				body, err := item.open()
+				if err != nil {
+					return err
+				}
+				defer body.Close()
+				return p.client.put(ctx, target, body, item.upload.Size)
+			}))
+		}))
+	}
+	return results
 }
 
-func (p *pusher) uploadAction(record journalRecord) uploadResult {
-	body := []byte(record.entry.String())
-	sum := sha256.Sum256(body)
-	key := "a/" + record.actionID
-	return p.record(key, int64(len(body)), withRetries(func(ctx context.Context) error {
-		return p.bucket.put(ctx, key, bytes.NewReader(body), int64(len(body)), sum[:])
-	}))
+func (p *pusher) sign(chunk []pendingUpload) (map[string]signedUpload, error) {
+	if p.refused != nil {
+		return nil, p.refused
+	}
+	uploads := make([]upload, len(chunk))
+	for i, item := range chunk {
+		uploads[i] = item.upload
+	}
+	answer, err := p.client.sign(signRequest{Put: uploads})
+	if err != nil {
+		logf("push: sign %d uploads: %v", len(chunk), err)
+		if errors.Is(err, errForbidden) || errors.Is(err, errCacheOff) {
+			p.refused = err
+		}
+		return nil, err
+	}
+	return answer.Put, nil
 }
 
-func (p *pusher) record(key string, size int64, err error) uploadResult {
+func (p *pusher) record(item upload, err error) uploadResult {
 	if err != nil {
 		p.failed.Add(1)
-		logf("push: %s: %v", key, err)
+		logf("push: %s: %v", item.Key, err)
 		return uploadFailed
 	}
 	p.uploaded.Add(1)
-	p.bytes.Add(size)
+	p.bytes.Add(item.Size)
 	return uploadDone
 }
 
-func withRetries(put func(context.Context) error) error {
-	var err error
-	for attempt := 0; attempt <= pushRetries; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * pushRetryBackoff)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
-		err = put(ctx)
-		cancel()
-		var retryable retryableError
-		if err == nil || !errors.As(err, &retryable) {
-			return err
-		}
-	}
-	return err
-}
-
-func inParallel(ids []string, work func(string) uploadResult) map[string]uploadResult {
+func inParallel(pending []pendingUpload, work func(pendingUpload) uploadResult) map[string]uploadResult {
 	var mu sync.Mutex
-	results := make(map[string]uploadResult, len(ids))
+	results := make(map[string]uploadResult, len(pending))
 	slots := make(chan struct{}, pushParallelism)
 	var wg sync.WaitGroup
-	for _, id := range ids {
+	for _, item := range pending {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			result := work(id)
+			result := work(item)
 			mu.Lock()
-			results[id] = result
+			results[item.id] = result
 			mu.Unlock()
 		})
 	}

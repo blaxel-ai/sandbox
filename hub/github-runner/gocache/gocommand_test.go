@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +22,8 @@ func TestGoCommandUsesLocalCacheThenPushedRemote(t *testing.T) {
 	}
 	checkJournal(t, first)
 
-	remote := newFakeS3(t, "bkt")
-	remote.missingStatus = http.StatusForbidden
-	if code := runPush(strings.NewReader(credentialsJSON(t, remote.URL, "runners/go/")), first); code != 0 {
+	remote := newFakeCache(t)
+	if code := runPush(remote.getenv, first); code != 0 {
 		t.Fatalf("push exited %d", code)
 	}
 	if data, _ := os.ReadFile(filepath.Join(first, "journal")); len(data) > 0 {
@@ -34,7 +32,7 @@ func TestGoCommandUsesLocalCacheThenPushedRemote(t *testing.T) {
 	pushed := remote.requestCount()
 
 	fresh := t.TempDir()
-	out := runGoTest(t, module, bin, fresh, remoteEnv(remote.URL, "runners/go/"))
+	out := runGoTest(t, module, bin, fresh, remote.env())
 	if !strings.Contains(out, "(cached)") {
 		t.Fatalf("fresh dir with a pushed remote was not cached:\n%s", out)
 	}

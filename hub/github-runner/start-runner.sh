@@ -1,8 +1,12 @@
 #!/bin/sh
 set -eu
 
-jit_config=${JIT_CONFIG:?JIT_CONFIG is required}
-unset JIT_CONFIG
+jit_config=
+IFS= read -r jit_config || true
+if [ -z "$jit_config" ]; then
+  echo "The runner configuration is required on stdin" >&2
+  exit 1
+fi
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
@@ -177,13 +181,15 @@ if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
 fi
 
 set --
-for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy \
-  BLAXEL_CACHE_BUCKET BLAXEL_CACHE_REGION BLAXEL_CACHE_PREFIX BLAXEL_CACHE_ACCESS_KEY_ID \
-  BLAXEL_CACHE_SECRET_ACCESS_KEY BLAXEL_CACHE_SESSION_TOKEN BLAXEL_CACHE_ENDPOINT; do
+for name in LC_ALL TZ; do
   if value=$(printenv "$name"); then
     set -- "$@" "$name=$value"
   fi
 done
+if [ -n "${BLAXEL_CACHE_URL:-}" ]; then
+  set -- "$@" BLAXEL_CACHE_URL="$BLAXEL_CACHE_URL" \
+    BLAXEL_CACHE_PROXY="${HTTPS_PROXY:-${https_proxy:-}}" BLAXEL_CACHE_CA="${SSL_CERT_FILE:-}"
+fi
 
 exec env -i "$@" \
   HOME="$home" \
