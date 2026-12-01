@@ -31,7 +31,7 @@ trusted_run() {
 }
 
 clear_reused() {
-  echo "This sandbox last ran a default-branch job: clearing its work tree, caches and Docker state before this job runs."
+  echo "This sandbox ran an earlier job: clearing its work tree, caches and Docker state before this job runs."
   docker ps -aq 2>/dev/null | xargs -r docker rm -fv >/dev/null 2>&1 || true
   docker system prune -af --volumes >/dev/null 2>&1 || true
   find "$runner/work" -mindepth 1 -maxdepth 1 ! -name _actions ! -name _temp ! -name _PipelineMapping -exec rm -rf {} + 2>/dev/null || true
@@ -59,7 +59,12 @@ if [ -n "$head_repo" ]; then
   fi
 fi
 
-if [ "$reused" != false ] && ! trusted_run; then
+if trusted_run; then
+  : >"$runner/.trusted"
+elif [ -e "$runner/.trusted" ]; then
+  echo "This job does not come from the default branch, but it landed on a sandbox kept for default-branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox." >&2
+  exit 1
+elif [ "$reused" != false ]; then
   clear_reused
 fi
 trim_go_build_cache
