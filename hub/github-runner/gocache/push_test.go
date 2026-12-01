@@ -145,3 +145,29 @@ func countOf(keys []string, key string) int {
 	}
 	return n
 }
+
+func TestPushFindsTheCacheOnTheRunnerDisk(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(name string) string { return values[name] }
+	}
+	disk := func(exists bool) func(string) bool {
+		return func(path string) bool { return exists && path == "/runner" }
+	}
+	cases := []struct {
+		name   string
+		getenv func(string) string
+		isDir  func(string) bool
+		want   string
+	}{
+		{"named directory", env(map[string]string{"BLAXEL_GOCACHE_DIR": "/elsewhere/go-prog"}), disk(true), "/elsewhere/go-prog"},
+		{"runner volume", env(nil), disk(true), "/runner/cache/go-prog"},
+		{"no runner volume", env(nil), disk(false), "/tmp/runner/cache/go-prog"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pushDir(c.getenv, c.isDir); got != c.want {
+				t.Fatalf("pushDir = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
