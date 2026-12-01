@@ -135,6 +135,7 @@ stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
+git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
 mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
 if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
