@@ -207,13 +207,17 @@ func (h *TerminalHandler) HandleTerminalWS(c *gin.Context) {
 	// Bound replay as well as subsequent output for unresponsive clients.
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 
+	// The replay and the output goroutine below share one carry, in that
+	// order: the goroutine starts after the replay is written.
+	var carry utf8Carry
+
 	// Replay buffered output so the client sees the full terminal history.
 	// For a new session this is typically empty or just the initial prompt.
 	// For a reconnection this restores the terminal state.
-	if len(buffered) > 0 {
+	if replay := carry.next(buffered); len(replay) > 0 {
 		_ = conn.WriteJSON(TerminalMessage{
 			Type: "output",
-			Data: string(buffered),
+			Data: string(replay),
 		})
 	}
 
@@ -256,6 +260,10 @@ func (h *TerminalHandler) HandleTerminalWS(c *gin.Context) {
 			return conn.WriteJSON(msg)
 		}
 		writeOutput := func(data []byte) error {
+			data = carry.next(data)
+			if len(data) == 0 {
+				return nil
+			}
 			return writeMessage(TerminalMessage{Type: "output", Data: string(data)})
 		}
 		// drainAndClose writes the queued output, then closes the connection
@@ -269,6 +277,11 @@ func (h *TerminalHandler) HandleTerminalWS(c *gin.Context) {
 						return
 					}
 				default:
+					if rest := carry.flush(); len(rest) > 0 {
+						if err := writeMessage(TerminalMessage{Type: "output", Data: string(rest)}); err != nil {
+							return
+						}
+					}
 					if code != websocket.CloseNormalClosure {
 						if err := writeMessage(TerminalMessage{Type: "error", Data: reason}); err != nil {
 							return

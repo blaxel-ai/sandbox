@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -59,5 +60,47 @@ func TestTerminalWS_SlowClientGetsAllOutput(t *testing.T) {
 	// The PTY may add carriage returns of its own: compare lines only.
 	if got := strings.ReplaceAll(out.String(), "\r", ""); !strings.Contains(got, want.String()) {
 		t.Fatalf("output lost: got %d bytes, want the %d bytes of seq", out.Len(), want.Len())
+	}
+}
+
+// TestTerminalWS_SplitUTF8Character writes a box-drawing character in two
+// PTY writes: the client must get the character, not U+FFFD (AGI-86).
+func TestTerminalWS_SplitUTF8Character(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/terminal/ws", NewTerminalHandler().HandleTerminalWS)
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/terminal/ws?shell=/bin/sh&sessionId=ws-utf8-" + t.Name()
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	// "─" is E2 94 80. The sleep makes the PTY hand over the first two bytes
+	// on their own.
+	cmd := `stty -echo; printf 'A\342\224'; sleep 0.3; printf '\200B\n'; exit` + "\n"
+	if err := conn.WriteJSON(TerminalMessage{Type: "input", Data: cmd}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var msg TerminalMessage
+		if err := conn.ReadJSON(&msg); err != nil {
+			if !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				t.Fatalf("read: %v", err)
+			}
+			break
+		}
+		if msg.Type == "output" {
+			out.WriteString(msg.Data)
+		}
+	}
+	if got := out.String(); !strings.Contains(got, "A─B") || strings.ContainsRune(got, utf8.RuneError) {
+		t.Fatalf("want A─B without U+FFFD, got %q", got)
 	}
 }
