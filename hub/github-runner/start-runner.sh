@@ -142,6 +142,8 @@ if present "$base/.used"; then
   rm -rf "$base/.used"
 fi
 : >"$base/.used"
+rm -rf /var/run/blaxel-runner
+printf '%s %s\n' "$base" "$reused" >/var/run/blaxel-runner
 if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
@@ -167,7 +169,6 @@ exec env -i "$@" \
   DEBIAN_FRONTEND=noninteractive \
   RUNNER_ALLOW_RUNASROOT=1 \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
-  BLAXEL_RUNNER_REUSED="$reused" \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
   TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" \
