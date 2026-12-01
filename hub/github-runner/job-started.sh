@@ -1,7 +1,14 @@
 #!/bin/sh
 set -eu
 
-read -r runner reused </var/run/blaxel-runner
+IFS=' ' read -r runner reused </var/run/blaxel-runner
+case "$runner" in
+/runner | /tmp/runner) ;;
+*)
+  echo "The runner state names an unknown base: $runner" >&2
+  exit 1
+  ;;
+esac
 go_build_cache=$runner/cache/go-build
 go_build_cache_limit_kb=$((30 * 1024 * 1024))
 
@@ -52,7 +59,7 @@ if [ -n "$head_repo" ]; then
   fi
 fi
 
-if [ "$reused" = true ] && ! trusted_run; then
+if [ "$reused" != false ] && ! trusted_run; then
   clear_reused
 fi
 trim_go_build_cache
