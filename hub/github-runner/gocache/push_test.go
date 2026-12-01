@@ -314,3 +314,99 @@ func TestPushFindsTheCacheOnTheRunnerDisk(t *testing.T) {
 		})
 	}
 }
+
+func TestPushIndexesEntriesUsedRecentlyWithTheirOutputsUploaded(t *testing.T) {
+	fastRetries(t)
+	logs := captureLogs(t)
+	s := newStore(t)
+	now := time.Now()
+	entryFor := func(name string, used time.Time, journaled bool) journalRecord {
+		t.Helper()
+		outputID, size := writeObject(t, s, "output of "+name)
+		record := journalRecord{actionID: cacheID(name), entry: entry{outputID: outputID, size: size, time: used}}
+		if err := s.writeEntry(record.actionID, record.entry); err != nil {
+			t.Fatal(err)
+		}
+		setMtime(t, used, s.entryPath(record.actionID))
+		if journaled {
+			if err := s.appendJournal(record); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return record
+	}
+	built := entryFor("built in this job", now.Add(-time.Minute), true)
+	used := entryFor("used an hour ago", now.Add(-time.Hour), false)
+	stale := entryFor("last used two days ago", now.Add(-48*time.Hour), false)
+	failed := entryFor("upload failed", now.Add(-time.Minute), true)
+	lost := entryFor("output trimmed", now.Add(-time.Minute), false)
+	os.Remove(s.objectPath(lost.entry.outputID))
+
+	remote := newFakeCache(t)
+	remote.inject = func(method, key string, attempt int) int {
+		if key == testPrefix+"o/"+failed.entry.outputID {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}
+	if code := runPush(remote.getenv, pushStdin(), s.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+
+	pointer, ok := remote.object(testPrefix + "a/" + indexActionID)
+	if !ok {
+		t.Fatal("no index was pushed")
+	}
+	e, err := parseEntry(string(pointer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, ok := remote.object(testPrefix + "o/" + e.outputID)
+	if !ok || int64(len(index)) != e.size {
+		t.Fatalf("the index object is missing or has the wrong size: %q", index)
+	}
+	want := used.String() + "\n" + built.String() + "\n"
+	if string(index) != want {
+		t.Fatalf("index is\n%s\nwant\n%s", index, want)
+	}
+	for _, record := range []journalRecord{stale, failed, lost} {
+		if strings.Contains(string(index), record.actionID) {
+			t.Errorf("index holds %s", record.actionID)
+		}
+	}
+	puts := remote.putKeys()
+	if len(puts) < 2 || puts[len(puts)-2] != testPrefix+"o/"+e.outputID || puts[len(puts)-1] != testPrefix+"a/"+indexActionID {
+		t.Fatalf("the index was not uploaded last, object before pointer: %v", puts)
+	}
+	for i, code := range remote.signPushCodes() {
+		if code != testPushCode {
+			t.Errorf("sign request %d carried push code %q", i, code)
+		}
+	}
+	if !strings.Contains(readLogs(logs), "indexed=2 ") {
+		t.Errorf("summary is missing the index:\n%s", readLogs(logs))
+	}
+}
+
+func TestPushedIndexSeedsAFreshStore(t *testing.T) {
+	captureLogs(t)
+	first := newStore(t)
+	outputID, size := writeObject(t, first, "output built once")
+	record := journalRecord{actionID: cacheID("built once"), entry: entry{outputID: outputID, size: size, time: time.Now()}}
+	if err := first.writeEntry(record.actionID, record.entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.appendJournal(record); err != nil {
+		t.Fatal(err)
+	}
+	remote := newFakeCache(t)
+	if code := runPush(remote.getenv, pushStdin(), first.dir); code != 0 {
+		t.Fatalf("push exited %d", code)
+	}
+	fresh := newStore(t)
+	c := startTestCache(t, fresh, remote, maxSeedBytes)
+	waitForSeed(c)
+	if res := getAction(c, 1, record.actionID); res.Miss || res.DiskPath != fresh.objectPath(outputID) {
+		t.Fatalf("got %+v, want a hit seeded from the pushed index", res)
+	}
+}

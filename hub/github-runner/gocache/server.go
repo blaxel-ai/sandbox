@@ -80,8 +80,21 @@ func serve(in io.Reader, out io.Writer, getenv func(string) string) int {
 		logf("open %s: %v", dir, err)
 		return 1
 	}
-	c := &cache{store: s, remote: remoteFromEnv(getenv)}
+	c := &cache{store: s}
+	if !s.seeded() {
+		c.remote = remoteFromEnv(getenv)
+	}
+	if c.remote != nil {
+		c.remote.start(s)
+	}
 	return c.serve(in, out)
+}
+
+func (c *cache) finish() {
+	if c.remote != nil {
+		c.remote.close()
+	}
+	c.store.trim(time.Now())
 }
 
 func (c *cache) serve(in io.Reader, out io.Writer) int {
@@ -96,7 +109,7 @@ func (c *cache) serve(in io.Reader, out io.Writer) int {
 		req, err := readRequest(r)
 		if err == io.EOF {
 			inFlight.Wait()
-			c.store.trim(time.Now())
+			c.finish()
 			return 0
 		}
 		if err != nil {
@@ -116,7 +129,7 @@ func (c *cache) serve(in io.Reader, out io.Writer) int {
 		case "close":
 			inFlight.Wait()
 			res.send(response{ID: req.ID})
-			c.store.trim(time.Now())
+			c.finish()
 			return 0
 		default:
 			if req.BodySize > 0 {
@@ -221,7 +234,7 @@ func (c *cache) get(req request) response {
 	actionID := hex.EncodeToString(req.ActionID)
 	e, path, ok := c.store.lookup(actionID)
 	if !ok && c.remote != nil {
-		e, path, ok = c.remote.fetch(actionID, c.store)
+		e, path, ok = c.remote.fetch(actionID)
 	}
 	if !ok {
 		return miss

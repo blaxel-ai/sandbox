@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ const (
 	objectMode      = 0o644
 	maxJournalBytes = 256 << 20
 	trimMarker      = "trim.txt"
+	seedMarker      = "seeded"
 	trimInterval    = 24 * time.Hour
 	trimAge         = 5 * 24 * time.Hour
 	markUsedAge     = time.Hour
@@ -134,6 +136,72 @@ func (s *store) lookup(actionID string) (entry, string, bool) {
 		s.markUsed(path)
 	}
 	return e, path, ok
+}
+
+func (s *store) has(actionID string) bool {
+	_, err := os.Stat(s.entryPath(actionID))
+	return err == nil
+}
+
+func (s *store) seeded() bool {
+	_, err := os.Stat(filepath.Join(s.dir, seedMarker))
+	return err == nil
+}
+
+func (s *store) markSeeded() error {
+	return os.WriteFile(filepath.Join(s.dir, seedMarker), nil, 0o644)
+}
+
+func (s *store) seedEntry(actionID string, e entry, at time.Time) error {
+	if err := s.writeEntry(actionID, e); err != nil {
+		return err
+	}
+	return os.Chtimes(s.entryPath(actionID), at, at)
+}
+
+func (s *store) recentEntries(since time.Time, skip map[string]bool) []journalRecord {
+	files, err := os.ReadDir(filepath.Join(s.dir, "a"))
+	if err != nil {
+		return nil
+	}
+	type used struct {
+		record journalRecord
+		at     time.Time
+	}
+	var found []used
+	for _, f := range files {
+		actionID := f.Name()
+		if !f.Type().IsRegular() || !isCacheID(actionID) || skip[actionID] {
+			continue
+		}
+		info, err := f.Info()
+		if err != nil || info.ModTime().Before(since) {
+			continue
+		}
+		data, err := os.ReadFile(s.entryPath(actionID))
+		if err != nil {
+			continue
+		}
+		e, err := parseEntry(string(data))
+		if err != nil {
+			continue
+		}
+		if _, ok := s.object(e.outputID, e.size); ok {
+			found = append(found, used{journalRecord{actionID: actionID, entry: e}, info.ModTime()})
+		}
+	}
+	slices.SortFunc(found, func(a, b used) int { return b.at.Compare(a.at) })
+	records := make([]journalRecord, 0, min(len(found), maxIndexRecords))
+	var total int64
+	for _, u := range found {
+		if len(records) == maxIndexRecords || total+u.record.entry.size > maxSeedBytes {
+			break
+		}
+		total += u.record.entry.size
+		records = append(records, u.record)
+	}
+	slices.Reverse(records)
+	return records
 }
 
 func (s *store) object(outputID string, size int64) (string, bool) {
