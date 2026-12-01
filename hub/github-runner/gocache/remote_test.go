@@ -181,8 +181,26 @@ func TestRemoteAccessDeniedIsMissUntilTooManyInARow(t *testing.T) {
 func TestRemoteBatchesSignsWhileCallsAreInFlight(t *testing.T) {
 	f := newFakeCache(t)
 	gate := make(chan struct{})
+	var opened sync.Once
+	open := func() { opened.Do(func() { close(gate) }) }
 	f.signGate = gate
 	c := newTestCache(t, newStore(t), f)
+	queued := func() int {
+		c.remote.signer.mu.Lock()
+		defer c.remote.signer.mu.Unlock()
+		return len(c.remote.signer.queue)
+	}
+	waitUntil := func(done func() bool, what string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !done() {
+			if time.Now().After(deadline) {
+				open()
+				t.Fatalf("waited for %s: %d keys queued and %d sign calls", what, queued(), len(f.signRequests()))
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 	var wg sync.WaitGroup
 	for i := range maxRemoteFetches {
 		wg.Go(func() {
@@ -190,22 +208,16 @@ func TestRemoteBatchesSignsWhileCallsAreInFlight(t *testing.T) {
 				t.Errorf("got %+v, want a miss", res)
 			}
 		})
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		c.remote.signer.mu.Lock()
-		queued := len(c.remote.signer.queue)
-		c.remote.signer.mu.Unlock()
-		if queued == maxRemoteFetches-maxSignCalls && len(f.signRequests()) == maxSignCalls {
-			break
+		if i < maxSignCalls {
+			waitUntil(func() bool { return len(f.signRequests()) == i+1 }, fmt.Sprintf("sign call %d", i+1))
 		}
-		if time.Now().After(deadline) {
-			close(gate)
-			t.Fatalf("%d keys queued and %d sign calls, want %d and %d", queued, len(f.signRequests()), maxRemoteFetches-maxSignCalls, maxSignCalls)
-		}
-		time.Sleep(time.Millisecond)
 	}
-	close(gate)
+	waitUntil(func() bool { return queued() == maxRemoteFetches-maxSignCalls }, "the other keys to queue")
+	if n := len(f.signRequests()); n != maxSignCalls {
+		open()
+		t.Fatalf("%d sign calls with %d allowed in flight", n, maxSignCalls)
+	}
+	open()
 	wg.Wait()
 	signs := f.signRequests()
 	if len(signs) != maxSignCalls+1 || len(signs[maxSignCalls].Get) != maxRemoteFetches-maxSignCalls {
