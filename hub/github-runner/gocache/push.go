@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	indexAge        = 24 * time.Hour
 	pushParallelism = 16
 	pushRetries     = 2
 	pushTimeout     = 2 * time.Minute
@@ -111,9 +112,62 @@ func runPush(getenv func(string) string, stdin io.Reader, dir string) int {
 	if err := s.removeJournalLines(done); err != nil {
 		logf("push: update journal: %v", err)
 	}
-	logf("push: uploaded=%d failed=%d skipped=%d bytes=%d seconds=%.2f",
-		p.uploaded.Load(), p.failed.Load(), skipped, p.bytes.Load(), time.Since(start).Seconds())
+	indexed, err := p.uploadIndex(start)
+	if err != nil {
+		logf("push: index: %v", err)
+	}
+	logf("push: uploaded=%d failed=%d skipped=%d bytes=%d indexed=%d seconds=%.2f",
+		p.uploaded.Load(), p.failed.Load(), skipped, p.bytes.Load(), indexed, time.Since(start).Seconds())
 	return 0
+}
+
+func (p *pusher) uploadIndex(now time.Time) (int, error) {
+	if p.refused != nil {
+		return 0, nil
+	}
+	journal, err := p.store.readJournal()
+	if err != nil {
+		return 0, err
+	}
+	skip := map[string]bool{indexActionID: true}
+	for actionID := range planPush(journal).actions {
+		skip[actionID] = true
+	}
+	records := p.store.recentEntries(now.Add(-indexAge), skip)
+	if len(records) == 0 {
+		return 0, nil
+	}
+	var index bytes.Buffer
+	for _, record := range records {
+		index.WriteString(record.String())
+		index.WriteByte('\n')
+	}
+	sum := sha256.Sum256(index.Bytes())
+	pointer := []byte(entry{outputID: hex.EncodeToString(sum[:]), size: int64(index.Len()), time: now}.String())
+	pointerSum := sha256.Sum256(pointer)
+	uploads := []struct {
+		upload upload
+		body   []byte
+	}{
+		{upload{Key: "o/" + hex.EncodeToString(sum[:]), Size: int64(index.Len()), SHA256: hex.EncodeToString(sum[:])}, index.Bytes()},
+		{upload{Key: "a/" + indexActionID, Size: int64(len(pointer)), SHA256: hex.EncodeToString(pointerSum[:])}, pointer},
+	}
+	answer, err := p.client.sign(signRequest{Put: []upload{uploads[0].upload, uploads[1].upload}})
+	if err != nil {
+		return 0, err
+	}
+	for _, u := range uploads {
+		target, ok := answer.Put[u.upload.Key]
+		if !ok {
+			return 0, errors.New("the build cache did not sign the index")
+		}
+		if err := withRetries(pushRetries, pushTimeout, func(ctx context.Context) error {
+			return p.client.put(ctx, target, bytes.NewReader(u.body), u.upload.Size)
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(records), nil
 }
 
 func readPushCode(stdin io.Reader) (string, error) {

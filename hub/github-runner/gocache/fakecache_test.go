@@ -50,6 +50,7 @@ type fakeCache struct {
 	inject        func(method, key string, attempt int) int
 	signStatus    func(signRequest) int
 	signGate      chan struct{}
+	holdSign      func(signRequest) bool
 	onFirst       func()
 }
 
@@ -115,6 +116,9 @@ func (f *fakeCache) serveSign(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusForbidden
 	}
 	gate := f.signGate
+	if f.holdSign != nil && !f.holdSign(request) {
+		gate = nil
+	}
 	f.mu.Unlock()
 	if gate != nil {
 		<-gate
