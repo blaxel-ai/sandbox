@@ -12,6 +12,13 @@ parent_of() {
   awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
 }
 
+started_by() {
+  found=$(cat "$1" 2>/dev/null) || return 1
+  [ -n "$found" ] && [ "$(parent_of "$found")" = "$2" ] &&
+    [ "$(readlink "/proc/$found/exe" 2>/dev/null)" = "$(readlink -f "$(command -v "$3")" 2>/dev/null)" ] &&
+    echo "$found"
+}
+
 kept_processes() {
   keep=" 1 "
   pid=$$
@@ -19,16 +26,15 @@ kept_processes() {
     keep="$keep$pid "
     pid=$(parent_of "$pid")
   done
-  if daemon=$(cat /var/run/docker.pid 2>/dev/null) && [ -n "$daemon" ]; then
-    keep="$keep$daemon "
-    loop=$(parent_of "$daemon")
-    if [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
-      [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
-      keep="$keep$loop "
+  if loop=$(cat /var/run/dockerd-loop.pid 2>/dev/null) && [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
+    [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
+    keep="$keep$loop "
+    if daemon=$(started_by /var/run/docker.pid "$loop" dockerd); then
+      keep="$keep$daemon "
+      if containerd=$(started_by /var/run/docker/containerd/containerd.pid "$daemon" containerd); then
+        keep="$keep$containerd "
+      fi
     fi
-  fi
-  if containerd=$(cat /var/run/docker/containerd/containerd.pid 2>/dev/null) && [ -n "$containerd" ]; then
-    keep="$keep$containerd "
   fi
   echo "$keep"
 }
