@@ -39,6 +39,16 @@ clear_reused() {
   mkdir -p "$runner/cache/xdg" "$runner/toolcache" "${GITHUB_WORKSPACE:-$runner/work}"
 }
 
+link_tools() {
+  for version_dir in /opt/toolcache/*/*; do
+    [ -d "$version_dir" ] || continue
+    tool_dir="$runner/toolcache/${version_dir#/opt/toolcache/}"
+    [ -e "$tool_dir" ] || [ -L "$tool_dir" ] && continue
+    mkdir -p "${tool_dir%/*}"
+    ln -s "$version_dir" "$tool_dir"
+  done
+}
+
 head_repo=
 case "${GITHUB_EVENT_NAME:-}" in
 pull_request | pull_request_target | pull_request_review | pull_request_review_comment)
@@ -69,8 +79,10 @@ else
     clear_reused
   fi
   if trusted_run; then
+    [ "$reused" = false ] || rm -rf /opt/toolcache
     : >"$runner/.trusted"
   fi
 fi
+link_tools
 trim_go_build_cache
 mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
