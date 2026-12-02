@@ -35,7 +35,7 @@ clear_reused() {
   docker ps -aq 2>/dev/null | xargs -r docker rm -fv >/dev/null 2>&1 || true
   docker system prune -af --volumes >/dev/null 2>&1 || true
   find "$runner/work" -mindepth 1 -maxdepth 1 ! -name _actions ! -name _temp ! -name _PipelineMapping -exec rm -rf {} + 2>/dev/null || true
-  rm -rf "$runner/cache" "$runner/toolcache"
+  rm -rf "$runner/cache" "$runner/toolcache" /opt/toolcache
   mkdir -p "$runner/cache/xdg" "$runner/toolcache" "${GITHUB_WORKSPACE:-$runner/work}"
 }
 
@@ -79,7 +79,6 @@ else
     clear_reused
   fi
   if trusted_run; then
-    [ "$reused" = false ] || rm -rf /opt/toolcache
     : >"$runner/.trusted"
   fi
 fi
