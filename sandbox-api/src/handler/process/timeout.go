@@ -41,7 +41,12 @@ func (pm *ProcessManager) startExecutionTimeoutLocked(p *ProcessInfo) {
 			return
 		default:
 		}
+		// A kill already asked for by a client stays a kill, not a timeout.
+		alreadyKilled := p.terminationRequested == StatusKilled
 		err := pm.signalProcessLocked(p.PID, syscall.SIGKILL, StatusKilled)
+		if err == nil && !alreadyKilled {
+			p.timedOut = true
+		}
 		pid, name := p.PID, p.Name
 		pm.mu.Unlock()
 		entry := logrus.WithFields(logrus.Fields{"process_pid": pid, "process_name": name, "timeout": timeout})

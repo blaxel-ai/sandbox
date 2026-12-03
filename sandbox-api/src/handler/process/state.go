@@ -38,6 +38,8 @@ type ProcessState struct {
 	StartedAt        time.Time               `json:"startedAt"`
 	CompletedAt      *time.Time              `json:"completedAt,omitempty"`
 	ExitCode         int                     `json:"exitCode"`
+	Signal           string                  `json:"signal,omitempty"`
+	ExitReason       ExitReason              `json:"exitReason,omitempty"`
 	Status           constants.ProcessStatus `json:"status"`
 	WorkingDir       string                  `json:"workingDir"`
 	LogIncomplete    bool                    `json:"logIncomplete,omitempty"`
@@ -125,6 +127,8 @@ func (pm *ProcessManager) SaveState() error {
 			StartedAt:        proc.StartedAt,
 			CompletedAt:      proc.CompletedAt,
 			ExitCode:         proc.ExitCode,
+			Signal:           proc.Signal,
+			ExitReason:       proc.ExitReason,
 			Status:           proc.Status,
 			WorkingDir:       proc.WorkingDir,
 			LogFile:          proc.LogFile,
@@ -280,6 +284,8 @@ func (pm *ProcessManager) LoadState() error {
 			StartedAt:        procState.StartedAt,
 			CompletedAt:      procState.CompletedAt,
 			ExitCode:         procState.ExitCode,
+			Signal:           procState.Signal,
+			ExitReason:       procState.ExitReason,
 			Status:           procState.Status,
 			WorkingDir:       procState.WorkingDir,
 			LogFile:          procState.LogFile,
@@ -360,6 +366,7 @@ func (pm *ProcessManager) LoadState() error {
 				now := time.Now()
 				proc.CompletedAt = &now
 				proc.ExitCode = -1
+				proc.ExitReason = ExitReasonUnknown
 				pm.finishRestoredProcess(proc)
 				notifyDead(proc)
 				deadCount++
@@ -420,6 +427,7 @@ func (pm *ProcessManager) LoadState() error {
 			now := time.Now()
 			proc.CompletedAt = &now
 			proc.ExitCode = -1 // Unknown exit code
+			proc.ExitReason = ExitReasonUnknown
 			deadCount++
 
 			// Close the Done and TailDone channels since process is no longer running
@@ -511,11 +519,12 @@ func isProcessRunning(pid int) bool {
 	return true
 }
 
-// reapZombieProcess attempts to reap a zombie process and get its exit code
-// Returns the exit code if available, or 0 if we couldn't determine it
-func reapZombieProcess(pid int) int {
+// reapZombieProcess attempts to reap a zombie process and get how it ended.
+// When the process is not our child its status cannot be read: it returns
+// exit code 0, as before, with ExitReasonUnknown so clients can tell.
+func reapZombieProcess(pid int) (int, string, ExitReason) {
 	if pid <= 0 {
-		return 0
+		return 0, "", ExitReasonUnknown
 	}
 
 	// Try to wait on the process to reap it
@@ -529,26 +538,20 @@ func reapZombieProcess(pid int) int {
 			"pid":   pid,
 			"error": err,
 		}).Debug("Could not reap process (not our child)")
-		return 0
+		return 0, "", ExitReasonUnknown
 	}
 
 	if wpid == pid {
-		// Successfully reaped
-		exitCode := 0
-		if wstatus.Exited() {
-			exitCode = wstatus.ExitStatus()
-		} else if wstatus.Signaled() {
-			// Process was killed by a signal
-			exitCode = 128 + int(wstatus.Signal())
-		}
+		exitCode, signal, reason := waitStatusOutcome(wstatus)
 		logrus.WithFields(logrus.Fields{
 			"pid":      pid,
 			"exitCode": exitCode,
+			"signal":   signal,
 		}).Debug("Successfully reaped zombie process")
-		return exitCode
+		return exitCode, signal, reason
 	}
 
-	return 0
+	return 0, "", ExitReasonUnknown
 }
 
 // readLogsSince safely reads log content from a file starting at a given offset.
@@ -714,16 +717,18 @@ func (pm *ProcessManager) monitorAdoptedProcess(proc *ProcessInfo) {
 
 			if !isRunning {
 				// Reap before publishing the terminal tuple, just as for a new child.
-				exitCode := reapZombieProcess(proc.ProcessPid)
+				exitCode, signal, reason := reapZombieProcess(proc.ProcessPid)
+				diskWasFull := failedOnFullDisk(exitCode, reason)
 				now := time.Now()
 				pm.mu.Lock()
 				proc.runExited = true
 				proc.CompletedAt = &now
-				proc.ExitCode = exitCode
+				proc.ExitCode, proc.Signal, proc.ExitReason = exitCode, signal, reason
 				proc.Status = StatusCompleted
 				if exitCode != 0 {
 					proc.Status = StatusFailed
 				}
+				refineExitReasonLocked(proc, diskWasFull)
 				if proc.terminationRequested != "" {
 					proc.Status = proc.terminationRequested
 				}

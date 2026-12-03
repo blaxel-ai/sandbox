@@ -111,6 +111,10 @@ type ProcessInfo struct {
 	CompletedAt *time.Time              `json:"completedAt"`
 	ExitCode    int                     `json:"exitCode"`
 	Status      constants.ProcessStatus `json:"status"`
+	Signal      string                  `json:"signal,omitempty"`     // Signal that ended the last run, e.g. SIGKILL
+	ExitReason  ExitReason              `json:"exitReason,omitempty"` // Why the last run ended; empty while it runs
+
+	timedOut bool // Protected by ProcessManager.mu; the execution timeout killed this run.
 
 	terminationRequested constants.ProcessStatus // Protected by ProcessManager.mu.
 	runExited            bool                    // Wait has returned; no live OS process may be signalled.
@@ -445,7 +449,13 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 
 	// Ensure log directory exists
 	if err := ensureLogDir(); err != nil {
+		if errors.Is(noSpaceError(err), ErrNoSpace) {
+			return "", ErrNoSpace
+		}
 		return "", fmt.Errorf("failed to create log directory: %w", err)
+	}
+	if err := checkLogSpace(); err != nil {
+		return "", err
 	}
 
 	// Set up in-memory buffers
@@ -467,7 +477,7 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 
 	logFiles, err := openProcessLogFiles(stdoutPath, stderrPath, combinedPath)
 	if err != nil {
-		return "", err
+		return "", noSpaceError(err)
 	}
 	started := false
 	defer func() { cleanupProcessLogFiles(logFiles, !started) }()
@@ -1014,6 +1024,9 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	oldProcess.StartedAt = time.Now()
 	oldProcess.CompletedAt = nil
 	oldProcess.ExitCode = 0
+	oldProcess.Signal = ""
+	oldProcess.ExitReason = ""
+	oldProcess.timedOut = false
 	oldProcess.stopTimeout = make(chan struct{})
 	oldProcess.stopTimeoutOnce = sync.Once{}
 	pm.mu.Unlock()
