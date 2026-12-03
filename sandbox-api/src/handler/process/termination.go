@@ -198,10 +198,12 @@ func (pm *ProcessManager) finishProcess(p *ProcessInfo, callback func(*ProcessIn
 	p.logLock.Lock()
 	p.logWriters = nil
 	p.logLock.Unlock()
-	// Final, and written before Finished closes, so whoever waits on it can
-	// rely on it: a sandbox-api restart must find the process over, not adopt
-	// or re-notify it.
-	pm.persistProcess(p)
+	// Final, and written before Finished closes and before the webhook, so a
+	// sandbox-api restart finds the process over rather than adopting it or
+	// notifying its exit again. A write that keeps failing does not hold the
+	// webhook back: delivered twice beats never delivered, so the webhook is
+	// at-least-once.
+	pm.persistFinal(p)
 	p.markFinished()
 	deliver()
 	if callback != nil {
@@ -222,4 +224,20 @@ func (pm *ProcessManager) releaseKeepAlive(p *ProcessInfo) {
 			logrus.WithError(err).Warn("[KeepAlive] Failed to enable scale-to-zero after process exit")
 		}
 	}
+}
+
+// finalPersistAttempts bounds how long a finishing process waits for its
+// final record: a few short retries ride out a transient failure.
+var finalPersistAttempts = []time.Duration{0, 50 * time.Millisecond, 200 * time.Millisecond}
+
+// persistFinal writes a finished process' record, retrying briefly.
+func (pm *ProcessManager) persistFinal(p *ProcessInfo) {
+	var err error
+	for _, wait := range finalPersistAttempts {
+		time.Sleep(wait)
+		if err = pm.persistProcess(p); err == nil {
+			return
+		}
+	}
+	logrus.WithError(err).WithField("pid", p.PID).Error("The final record of a process could not be written: a sandbox-api restart would report it as failed and send its exit webhook again")
 }

@@ -2729,7 +2729,7 @@ components:
           example: a-random-secret-of-at-least-32-chars
           type: string
         callbackUrl:
-          description: URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret.
+          description: "URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret. Delivered at least once: after a sandbox-api restart it can be sent again."
           example: https://example.com/hooks/process
           type: string
         command:

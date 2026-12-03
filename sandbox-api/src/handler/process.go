@@ -65,7 +65,7 @@ type ProcessRequest struct {
 	MaxRestarts       int               `json:"maxRestarts" example:"3"`   // Maximum number of restarts on failure. Set to a negative value (e.g. -1) for unlimited restarts.
 	KeepAlive         bool              `json:"keepAlive" example:"false"` // Disable scale-to-zero while process runs. Default timeout is 600s (10 minutes). Set timeout to 0 for infinite.
 	Stdin             bool              `json:"stdin" example:"false"`     // Open a writable stdin pipe, fed via POST /process/{identifier}/stdin and closed via DELETE. The pipe does not survive a sandbox-api restart: the process then sees EOF.
-	// URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret.
+	// URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret. Delivered at least once: after a sandbox-api restart it can be sent again.
 	CallbackURL string `json:"callbackUrl,omitempty" example:"https://example.com/hooks/process"`
 	// Key the webhook is signed with (HMAC-SHA256, X-Blaxel-Signature header). At least 32 characters; required with callbackUrl. Never returned by the API.
 	CallbackSecret string `json:"callbackSecret,omitempty" example:"a-random-secret-of-at-least-32-chars"`

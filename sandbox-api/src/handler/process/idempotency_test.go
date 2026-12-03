@@ -489,3 +489,24 @@ func TestCurrentOSPidFollowsRestarts(t *testing.T) {
 		t.Fatalf("currentOSPid = %d after a restart, want the new run's PID, not %s", got, pid)
 	}
 }
+
+// A final record that cannot be written must not hold the process's end, or
+// its webhook, back for longer than a few short retries.
+func TestFinishWithoutStorageStillFinishes(t *testing.T) {
+	pm, dir := newDurableManager(t)
+	killAll(t, pm)
+	pid, err := pm.StartProcessWithOptions(StartOptions{}, "sleep 0.3", "", "", nil, false, 0, false, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_STATE_FILE", filepath.Join(blocker, "state.json"))
+	start := time.Now()
+	waitFinished(t, pm, pid)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("finishing took %s without storage", took)
+	}
+}
