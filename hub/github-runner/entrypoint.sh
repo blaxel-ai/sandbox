@@ -2,6 +2,7 @@
 export PATH="/usr/local/bin:$PATH"
 
 start_docker() {
+  unset HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
   echo 1 >/proc/sys/net/ipv4/ip_forward 2>/dev/null || true
   sysctl -w net.ipv6.conf.default.forwarding=1 net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
   mkdir -p /sys/fs/cgroup

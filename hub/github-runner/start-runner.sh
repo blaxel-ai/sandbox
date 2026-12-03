@@ -1,8 +1,12 @@
 #!/bin/sh
 set -eu
 
-jit_config=${JIT_CONFIG:?JIT_CONFIG is required}
-unset JIT_CONFIG
+jit_config=
+IFS= read -r jit_config || true
+if [ -z "$jit_config" ]; then
+  echo "The runner configuration is required on stdin" >&2
+  exit 1
+fi
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
@@ -37,6 +41,17 @@ kept_processes() {
     fi
   fi
   echo "$keep"
+}
+
+stop_cache_push() {
+  for proc in /proc/[0-9]*; do
+    command_line=$({ tr '\0' ' ' <"$proc/cmdline"; } 2>/dev/null) || continue
+    case "$command_line" in
+    "/usr/local/bin/blaxel-gocache push" | "/usr/local/bin/blaxel-gocache push "*)
+      kill -9 "${proc#/proc/}" 2>/dev/null || true
+      ;;
+    esac
+  done
 }
 
 stop_job_processes() {
@@ -136,12 +151,13 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
+stop_cache_push
 stop_job_processes
 clear_docker
 clear_checkouts
 clear_files
 git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
-mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
+mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/cache/go-prog" "$base/tmp"
 reused=false
 if present "$base/.used"; then
   reused=true
@@ -162,11 +178,15 @@ if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
 fi
 
 set --
-for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+for name in LC_ALL TZ; do
   if value=$(printenv "$name"); then
     set -- "$@" "$name=$value"
   fi
 done
+if [ -n "${BLAXEL_CACHE_URL:-}" ]; then
+  set -- "$@" BLAXEL_CACHE_URL="$BLAXEL_CACHE_URL" \
+    BLAXEL_CACHE_PROXY="${HTTPS_PROXY:-${https_proxy:-}}" BLAXEL_CACHE_CA="${SSL_CERT_FILE:-}"
+fi
 
 exec env -i "$@" \
   HOME="$home" \
@@ -177,6 +197,7 @@ exec env -i "$@" \
   ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh \
   RUNNER_TOOL_CACHE="$base/toolcache" AGENT_TOOLSDIRECTORY="$base/toolcache" \
   GOCACHE="$base/cache/go-build" GOMODCACHE="$base/cache/go-mod" \
+  GOCACHEPROG=/usr/local/bin/blaxel-gocache BLAXEL_GOCACHE_DIR="$base/cache/go-prog" \
   TMPDIR="$base/tmp" GOTMPDIR="$base/tmp" \
   npm_config_cache="$base/cache/npm" PIP_CACHE_DIR="$base/cache/pip" \
   ACTIONS_RUNNER_INPUT_JITCONFIG="$jit_config" \
