@@ -78,9 +78,11 @@ type ProcessResponse struct {
 	Name             string `json:"name" example:"my-process" binding:"required"`
 	Command          string `json:"command" example:"ls -la" binding:"required"`
 	Status           string `json:"status" example:"running" enums:"failed,killed,stopped,running,completed" binding:"required"`
-	StartedAt        string `json:"startedAt" example:"Wed, 01 Jan 2023 12:00:00 GMT" binding:"required"`   // Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)
-	CompletedAt      string `json:"completedAt" example:"Wed, 01 Jan 2023 12:01:00 GMT" binding:"required"` // Completion time, same format as startedAt. Empty string while the process runs
-	ExitCode         int    `json:"exitCode" example:"0" binding:"required"`
+	StartedAt        string `json:"startedAt" example:"Wed, 01 Jan 2023 12:00:00 GMT" binding:"required"`                  // Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)
+	CompletedAt      string `json:"completedAt" example:"Wed, 01 Jan 2023 12:01:00 GMT" binding:"required"`                // Completion time, same format as startedAt. Empty string while the process runs
+	ExitCode         int    `json:"exitCode" example:"0" binding:"required"`                                               // Exit status; 128+N when signal N ended the process (137 for SIGKILL), -1 when unknown
+	Signal           string `json:"signal,omitempty" example:"SIGKILL"`                                                    // Signal that ended the process, when one did
+	ExitReason       string `json:"exitReason,omitempty" example:"exited" enums:"exited,signal,timeout,disk_full,unknown"` // Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs
 	WorkingDir       string `json:"workingDir" example:"/home/user" binding:"required"`
 	Logs             string `json:"logs" example:"logs output" binding:"required"`
 	Stdout           string `json:"stdout" example:"stdout output" binding:"required"`
@@ -146,7 +148,7 @@ func processResponse(p process.ProcessSnapshot) ProcessResponse {
 	return ProcessResponse{
 		PID: p.PID, Name: p.Name, Command: p.Command, Status: string(p.Status),
 		StartedAt:   p.StartedAt.Format("Mon, 02 Jan 2006 15:04:05 GMT"),
-		CompletedAt: completedAt, ExitCode: p.ExitCode, WorkingDir: p.WorkingDir,
+		CompletedAt: completedAt, ExitCode: p.ExitCode, Signal: p.Signal, ExitReason: string(p.ExitReason), WorkingDir: p.WorkingDir,
 		Logs: processOutputString(p.Logs), Stdout: processOutputString(p.Stdout), Stderr: processOutputString(p.Stderr),
 		RestartOnFailure: p.RestartOnFailure, MaxRestarts: p.MaxRestarts,
 		RestartCount: p.RestartCount, KeepAlive: p.KeepAlive, Stdin: p.Stdin,
@@ -238,6 +240,7 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Failure 400 {object} ErrorResponse "Invalid request"
 // @Failure 422 {object} ErrorResponse "Unprocessable entity"
 // @Failure 500 {object} ErrorResponse "Internal server error"
+// @Failure 507 {object} ErrorResponse "No space left on device"
 // @Router /process [post]
 func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	if wantsProcessStream(c.GetHeader("Accept")) {
@@ -298,7 +301,7 @@ func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	// Execute the process
 	processInfo, err := h.ExecuteProcessWithCallback(process.ExitCallback{URL: req.CallbackURL, Secret: req.CallbackSecret}, req.Command, req.WorkingDir, req.Name, req.Env, req.WaitForCompletion, timeout, req.WaitForPorts, req.RestartOnFailure, req.MaxRestarts, req.KeepAlive, req.Stdin)
 	if err != nil {
-		h.SendError(c, http.StatusUnprocessableEntity, err)
+		h.SendError(c, processStartErrorStatus(err), err)
 		return
 	}
 
@@ -684,6 +687,15 @@ func (h *ProcessHandler) HandleKillProcess(c *gin.Context) {
 // maxStdinBody caps one stdin write. Callers stream stdio protocols one message
 // at a time, so a single body this large is a bug, not a use case.
 const maxStdinBody = 8 << 20
+
+// processStartErrorStatus is 507 when the disk had no room for the process,
+// so clients can tell a full disk from a bad request.
+func processStartErrorStatus(err error) int {
+	if errors.Is(err, process.ErrNoSpace) {
+		return http.StatusInsufficientStorage
+	}
+	return http.StatusUnprocessableEntity
+}
 
 // stdinErrorStatus maps a stdin error to an HTTP status: 404 for an unknown
 // process, 409 when the pipe is absent or gone, 503 when the child is not

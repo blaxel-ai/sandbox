@@ -1493,6 +1493,15 @@ paths:
             application/x-ndjson:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "507":
+          description: No space left on device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
       summary: Execute a command
       tags:
         - process
@@ -2760,8 +2769,19 @@ components:
           example: Wed, 01 Jan 2023 12:01:00 GMT
           type: string
         exitCode:
+          description: Exit status; 128+N when signal N ended the process (137 for SIGKILL), -1 when unknown
           example: 0
           type: integer
+        exitReason:
+          description: "Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs"
+          enum:
+            - exited
+            - signal
+            - timeout
+            - disk_full
+            - unknown
+          example: exited
+          type: string
         keepAlive:
           description: Whether scale-to-zero is disabled for this process
           example: false
@@ -2784,6 +2804,10 @@ components:
         restartOnFailure:
           example: true
           type: boolean
+        signal:
+          description: Signal that ended the process, when one did
+          example: SIGKILL
+          type: string
         startedAt:
           description: Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)
           example: Wed, 01 Jan 2023 12:00:00 GMT
