@@ -3361,7 +3361,7 @@ const docTemplate = `{
                     "example": 0
                 },
                 "exitReason": {
-                    "description": "Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it failed while the sandbox's disk had no space left, so its output, error message included, may be missing). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged.",
+                    "description": "Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it ended while the sandbox's disk had no space left, so its output, error message included, may be missing; set whatever the exit code, since many programs exit 0 when writes to their output fail). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged.",
                     "type": "string",
                     "enum": [
                         "oom_killed",

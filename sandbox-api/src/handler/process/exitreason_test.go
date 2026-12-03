@@ -91,7 +91,8 @@ func TestClassifyExit(t *testing.T) {
 		reason   string
 		oomKills int
 	}{
-		{"success", nil, 3, 5, true, "", 0},
+		{"success", nil, 3, 5, false, "", 0},
+		{"success on a full disk", nil, 3, 5, true, ExitReasonDiskFull, 0},
 		{"SIGKILL while the count rose", killed, 3, 4, false, ExitReasonOOMKilled, 1},
 		{"SIGKILL with no OOM kill", killed, 3, 3, false, "", 0},
 		{"failure while another process was OOM-killed", failed, 3, 5, false, "", 2},
@@ -169,12 +170,18 @@ func TestExitReasonOnProcessSnapshot(t *testing.T) {
 			got.ExitReason, got.OOMKills, got.RestartCount)
 	}
 
-	// A failure while the disk is full; a success on a full disk says nothing.
+	// A failure while the disk is full; a success on a full disk too, since
+	// its output may be lost; a success with space left says nothing.
 	full.Store(true)
 	if got := finished(start("exit 1", 0)); got.ExitReason != ExitReasonDiskFull {
 		t.Errorf("failure on a full disk: reason %q, want disk_full", got.ExitReason)
 	}
+	if got := finished(start("true", 0)); got.ExitReason != ExitReasonDiskFull || got.Status != StatusCompleted || got.ExitCode != 0 {
+		t.Errorf("success on a full disk: reason %q, status %s, exit %d; want disk_full, completed, 0",
+			got.ExitReason, got.Status, got.ExitCode)
+	}
+	full.Store(false)
 	if got := finished(start("true", 0)); got.ExitReason != "" {
-		t.Errorf("success on a full disk: reason %q, want none", got.ExitReason)
+		t.Errorf("success with space left: reason %q, want none", got.ExitReason)
 	}
 }

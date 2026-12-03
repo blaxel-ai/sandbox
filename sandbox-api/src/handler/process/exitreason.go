@@ -18,9 +18,10 @@ const (
 	// or the command its shell ran last (the shell then exits with 137). The
 	// sandbox ran out of memory.
 	ExitReasonOOMKilled = "oom_killed"
-	// ExitReasonDiskFull: the process failed while the disk that holds its
-	// output had no space left, so its output, error message included, may be
-	// missing.
+	// ExitReasonDiskFull: the disk that holds the process' output had no space
+	// left when it ended, so its output, error message included, may be
+	// missing. A run that exited 0 can carry it too: many programs exit 0 when
+	// writes to their output fail.
 	ExitReasonDiskFull = "disk_full"
 )
 
@@ -87,20 +88,17 @@ func killedBySIGKILL(err error) bool {
 	return status.Exited() && status.ExitStatus() == 128+int(syscall.SIGKILL)
 }
 
-// classifyExit explains a failed run (waitErr from cmd.Wait) whose exit the API
-// did not ask for. oomKillsAtStart is oomKillCount() taken just before the run
+// classifyExit explains a run (waitErr from cmd.Wait) whose exit the API did
+// not ask for. oomKillsAtStart is oomKillCount() taken just before the run
 // started, or -1. oomKills is how many processes the kernel OOM-killed in the
 // sandbox during the run, this one or any other: a test runner whose worker
 // was killed can fail with an ordinary exit code. Only a run that died of
 // SIGKILL while the count rose is reported as oom_killed itself.
 //
-// It reads the kernel's counter and the output disk's free space, so it only
-// runs for failed runs, outside the manager lock.
+// It reads the kernel's counter and the output disk's free space, so it runs
+// outside the manager lock. A successful run costs one statfs.
 func classifyExit(waitErr error, oomKillsAtStart int64, outputFile string) (reason string, oomKills int) {
-	if waitErr == nil {
-		return "", 0
-	}
-	if oomKillsAtStart >= 0 {
+	if waitErr != nil && oomKillsAtStart >= 0 {
 		if now := readOOMKillCount(); now > oomKillsAtStart {
 			oomKills = int(now - oomKillsAtStart)
 			if killedBySIGKILL(waitErr) {
