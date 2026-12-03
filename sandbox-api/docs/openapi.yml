@@ -2755,7 +2755,7 @@ components:
             type: integer
           type: array
         workingDir:
-          description: "Working directory of the command. Created with its missing parents when it does not exist, like `docker run -w`, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422."
+          description: Working directory of the command. Created with its missing parents when it does not exist, like `docker run -w`, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422.
           example: /home/user
           type: string
       required:
@@ -2774,7 +2774,7 @@ components:
           example: 0
           type: integer
         exitReason:
-          description: "Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it failed while the sandbox's disk had no space left, so its output, error message included, may be missing). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged."
+          description: "Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it ended while the sandbox's disk had no space left, so its output, error message included, may be missing; set whatever the exit code, since many programs exit 0 when writes to their output fail). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged."
           enum:
             - oom_killed
             - disk_full

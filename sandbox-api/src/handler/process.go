@@ -90,7 +90,7 @@ type ProcessResponse struct {
 	RestartCount     int    `json:"restartCount" example:"2"`
 	KeepAlive        bool   `json:"keepAlive" example:"false"` // Whether scale-to-zero is disabled for this process
 	Stdin            bool   `json:"stdin" example:"false"`     // Whether the process was started with a writable stdin pipe
-	// Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it failed while the sandbox's disk had no space left, so its output, error message included, may be missing). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged.
+	// Why the process ended, when exitCode alone does not say: oom_killed (the kernel's out-of-memory killer ended it, or the command its shell ran last: the sandbox ran out of memory) or disk_full (it ended while the sandbox's disk had no space left, so its output, error message included, may be missing; set whatever the exit code, since many programs exit 0 when writes to their output fail). Absent otherwise, and for a process the API stopped, killed or timed out. status and exitCode are unchanged.
 	ExitReason string `json:"exitReason,omitempty" example:"oom_killed" enums:"oom_killed,disk_full"`
 	// How many processes the kernel's out-of-memory killer ended in the sandbox while this process ran: this one or any other, such as a test worker it started. Set only when the process failed and the count is above zero.
 	OOMKills int `json:"oomKills,omitempty" example:"1"`
