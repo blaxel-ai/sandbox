@@ -117,9 +117,9 @@ func refineExitReasonLocked(p *ProcessInfo, diskWasFull bool) {
 			// but was not reaped yet: only a death by SIGKILL is its doing.
 			p.ExitReason = ExitReasonTimeout
 			return
-		case p.ExitReason == ExitReasonUnknown:
+		case p.ExitReason == ExitReasonUnknown && p.timeoutHitRunning:
 			// An adopted process that is no longer our child cannot be
-			// reaped, but the timer killed it while it was alive.
+			// reaped, but the timer killed it while it was still running.
 			p.ExitCode, p.Signal, p.ExitReason = 128+int(syscall.SIGKILL), signalName(syscall.SIGKILL), ExitReasonTimeout
 			return
 		}

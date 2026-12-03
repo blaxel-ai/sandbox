@@ -114,7 +114,8 @@ type ProcessInfo struct {
 	Signal      string                  `json:"signal,omitempty"`     // Signal that ended the last run, e.g. SIGKILL
 	ExitReason  ExitReason              `json:"exitReason,omitempty"` // Why the last run ended; empty while it runs
 
-	timedOut bool // Protected by ProcessManager.mu; the execution timeout killed this run.
+	timedOut          bool // Protected by ProcessManager.mu; the execution timeout signalled this run.
+	timeoutHitRunning bool // Protected by ProcessManager.mu; it was running, not a zombie, when signalled.
 	// The ended run's signal and reason, held back while a restart is pending
 	// so the process does not look terminal. Protected by ProcessManager.mu.
 	pendingSignal     string
@@ -1032,6 +1033,7 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	oldProcess.Signal = ""
 	oldProcess.ExitReason = ""
 	oldProcess.timedOut = false
+	oldProcess.timeoutHitRunning = false
 	oldProcess.pendingSignal = ""
 	oldProcess.pendingExitReason = ""
 	oldProcess.stopTimeout = make(chan struct{})

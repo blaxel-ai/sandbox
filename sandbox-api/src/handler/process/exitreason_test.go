@@ -263,9 +263,15 @@ func TestRestartBackoffHidesThePreviousExitReason(t *testing.T) {
 }
 
 func TestUnreapableAdoptedTimeoutReportsSIGKILL(t *testing.T) {
-	p := &ProcessInfo{timedOut: true, ExitCode: 0, ExitReason: ExitReasonUnknown}
+	p := &ProcessInfo{timedOut: true, timeoutHitRunning: true, ExitCode: 0, ExitReason: ExitReasonUnknown}
 	refineExitReasonLocked(p, false)
 	if p.ExitCode != 137 || p.Signal != "SIGKILL" || p.ExitReason != ExitReasonTimeout {
 		t.Fatalf("got exit=%d signal=%q reason=%q", p.ExitCode, p.Signal, p.ExitReason)
+	}
+	// Already a zombie, or gone, when the timer fired: the timer did not end it.
+	p = &ProcessInfo{timedOut: true, ExitCode: 0, ExitReason: ExitReasonUnknown}
+	refineExitReasonLocked(p, false)
+	if p.ExitCode != 0 || p.Signal != "" || p.ExitReason != ExitReasonUnknown {
+		t.Fatalf("dead process credited to the timer: exit=%d signal=%q reason=%q", p.ExitCode, p.Signal, p.ExitReason)
 	}
 }
