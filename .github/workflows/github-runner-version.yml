@@ -17,12 +17,17 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      pr: ${{ steps.bump.outputs.pr }}
+      sha: ${{ steps.bump.outputs.sha }}
+      branch: ${{ steps.bump.outputs.branch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
 
       - name: Open a pull request for a newer runner
+        id: bump
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,6 +68,24 @@ jobs:
           git switch -c "$branch"
           git commit -am "Update the GitHub Actions runner to $latest"
           git push origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" \
+          url=$(gh pr create --base main --head "$branch" \
             --title "Update the GitHub Actions runner to $latest" \
-            --body "Updates the runner in the github-runner sandbox image from $current to $latest (https://github.com/actions/runner/releases/tag/v$latest). The download matches the SHA-256 in the release notes."
+            --body "Updates the runner in the github-runner sandbox image from $current to $latest (https://github.com/actions/runner/releases/tag/v$latest). The download matches the SHA-256 in the release notes.")
+          {
+            echo "pr=${url##*/}"
+            echo "sha=$(git rev-parse HEAD)"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+  deploy-to-dev:
+    needs: bump
+    if: needs.bump.outputs.pr
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: ./.github/workflows/merge-to-develop.yml
+    with:
+      pr: ${{ fromJSON(needs.bump.outputs.pr) }}
+      sha: ${{ needs.bump.outputs.sha }}
+      branch: ${{ needs.bump.outputs.branch }}
