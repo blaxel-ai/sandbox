@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // Idempotent starts.
@@ -231,7 +232,28 @@ func (pm *ProcessManager) CheckStart(opts StartOptions, command, workingDir, nam
 	if opts.UniqueName && name != "" && pm.nameInUseLocked(name) {
 		return &NameInUseError{Name: name}
 	}
+	if opts.IdempotencyKey != "" {
+		if err := pm.probeRecordStorage(); err != nil {
+			return fmt.Errorf("%w: %v", ErrIdempotencyNotDurable, err)
+		}
+	}
 	return nil
+}
+
+// pidIdentifierStride is above the largest PID Linux hands out (2^22), so an
+// identifier pid+k*stride is numeric, like every process identifier, and is
+// never an OS PID.
+const pidIdentifierStride = 1 << 22
+
+// aliasIdentifierLocked is the identifier of a process whose OS PID is still
+// the identifier of a running process. pm.mu must be held.
+func (pm *ProcessManager) aliasIdentifierLocked(osPid int) string {
+	for k := 1; ; k++ {
+		id := strconv.Itoa(osPid + k*pidIdentifierStride)
+		if _, taken := pm.processes[id]; !taken {
+			return id
+		}
+	}
 }
 
 // evictKeyLocked keeps the key of a process leaving the table, a newer one

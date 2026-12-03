@@ -631,9 +631,16 @@ func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command str
 	// the same section, so no lookup sees neither the reservation nor the process.
 	pm.mu.Lock()
 	if old := pm.processes[process.PID]; old != nil {
-		// The OS reused the PID of an earlier process, which this one now
-		// replaces in the table: its key must not resolve to this process.
-		pm.evictKeyLocked(old)
+		if old.Status == StatusRunning {
+			// A process restarted on failure keeps its first PID as its
+			// identifier while running under another, so the OS may hand
+			// that PID to this one. The running process keeps it.
+			process.PID = pm.aliasIdentifierLocked(process.ProcessPid)
+		} else {
+			// The OS reused the PID of a finished process, which this one
+			// replaces in the table: its key must not resolve to this one.
+			pm.evictKeyLocked(old)
+		}
 	}
 	pm.processes[process.PID] = process
 	pm.commitStartLocked(reservation, process)

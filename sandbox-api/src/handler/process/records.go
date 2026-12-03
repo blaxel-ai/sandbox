@@ -180,6 +180,25 @@ func (pm *ProcessManager) writePending(token string, rec pendingRecord) (string,
 	return filepath.Join(dir, name), nil
 }
 
+// probeRecordStorage checks that a record can be written now, so a caller
+// that must answer before the start (a streamed response, committed as a 200
+// first) can report storage it cannot use. The start writes again, and fails
+// on its own if storage breaks in between.
+func (pm *ProcessManager) probeRecordStorage() error {
+	if !pm.persist {
+		return nil
+	}
+	dir, err := ensureRecordDir()
+	if err != nil {
+		return err
+	}
+	const probe = ".probe"
+	if err := writeRecordFile(dir, probe, struct{}{}); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, probe))
+}
+
 func removePending(path string) {
 	if path != "" {
 		_ = os.Remove(path)

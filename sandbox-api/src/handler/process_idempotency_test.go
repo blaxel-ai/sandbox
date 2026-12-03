@@ -4,6 +4,7 @@ import (
 	stdjson "encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,4 +129,22 @@ func TestExecuteCommandIdempotencyKey(t *testing.T) {
 			t.Fatalf("retry: %d status %s logs %q", retry.Code, p.Status, p.Logs)
 		}
 	})
+}
+
+// A streamed response is committed as a 200 before the start, so a key that
+// cannot be saved must be reported before that, with the documented 503.
+func TestStreamedKeyedStartWithoutStorageIs503(t *testing.T) {
+	useTempLogDir(t)
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_STATE_FILE", filepath.Join(blocker, "state.json"))
+	h := NewProcessHandler()
+	for _, accept := range []string{"", "application/x-ndjson"} {
+		w := postProcess(t, h, `{"command":"true"}`, "no-storage", accept)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("accept %q: %d %s", accept, w.Code, w.Body.String())
+		}
+	}
 }

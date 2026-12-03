@@ -510,3 +510,15 @@ func TestFinishWithoutStorageStillFinishes(t *testing.T) {
 		t.Fatalf("finishing took %s without storage", took)
 	}
 }
+
+// A running process keeps its identifier when the OS hands its PID to a new
+// one: the newcomer gets a numeric identifier no OS PID can take.
+func TestAliasIdentifierForAPIDStillInUse(t *testing.T) {
+	pm := NewProcessManager()
+	pm.processes["100"] = &ProcessInfo{PID: "100", Status: StatusRunning}
+	pm.processes[strconv.Itoa(100+pidIdentifierStride)] = &ProcessInfo{Status: StatusRunning}
+	got := pm.aliasIdentifierLocked(100)
+	if want := strconv.Itoa(100 + 2*pidIdentifierStride); got != want {
+		t.Fatalf("alias = %s, want %s", got, want)
+	}
+}
