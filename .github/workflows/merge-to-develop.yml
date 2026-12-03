@@ -9,6 +9,17 @@ name: Merge to develop
 on:
   pull_request_target:
     types: [labeled]
+  workflow_call:
+    inputs:
+      pr:
+        type: number
+        required: true
+      sha:
+        type: string
+        required: true
+      branch:
+        type: string
+        required: true
 
 permissions: {}
 
@@ -16,8 +27,9 @@ jobs:
   merge-to-develop:
     # Same-repo branches only: a fork's branch is not on origin.
     if: >-
-      github.event.label.name == 'deploy-to-dev' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      inputs.pr ||
+      (github.event.label.name == 'deploy-to-dev' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 200
     permissions:
@@ -28,6 +40,7 @@ jobs:
       # Triage can add labels; only someone who could push to develop themselves
       # may deploy through it.
       - name: Check sender can push
+        if: github.event_name == 'pull_request_target'
         env:
           GH_TOKEN: ${{ github.token }}
           SENDER: ${{ github.event.sender.login }}
@@ -47,8 +60,8 @@ jobs:
         id: merge
         env:
           # The labeled commit, not the branch tip: a push after labeling is not deployed.
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
+          BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -146,12 +159,13 @@ jobs:
           MERGE_SHA: ${{ steps.merge.outputs.sha }}
           CI_CONCLUSION: ${{ steps.ci.outputs.conclusion }}
           CI_RUNS: ${{ steps.ci.outputs.runs }}
+          PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
+          BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const issue_number = context.issue.number;
-            const branch = context.payload.pull_request.head.ref;
-            const { MERGE_RESULT, MERGE_SHA, CI_CONCLUSION, CI_RUNS } = process.env;
+            const issue_number = Number(process.env.PR_NUMBER);
+            const { MERGE_RESULT, MERGE_SHA, CI_CONCLUSION, CI_RUNS, BRANCH: branch } = process.env;
             const runsUrl = `https://github.com/${owner}/${repo}/actions?query=branch%3Adevelop`;
             const runs = CI_RUNS ? `\n\n${CI_RUNS}` : '';
             const merged = `Merged \`${branch}\` into \`develop\` (\`${MERGE_SHA}\`)`;
