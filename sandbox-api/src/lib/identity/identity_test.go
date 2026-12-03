@@ -130,6 +130,8 @@ func TestDoDropsRootAccess(t *testing.T) {
 // fresh configuration.
 func reset(t *testing.T) {
 	t.Helper()
+	t.Setenv(EnvBasetenUser, "")
+	t.Setenv(EnvBasetenEnabled, "")
 	t.Cleanup(func() {
 		once = sync.Once{}
 		resolved = nil
@@ -140,6 +142,67 @@ func reset(t *testing.T) {
 	resolved = nil
 	spec = ""
 	source = EnvUser
+}
+
+func TestEnabledPrefersBasetenName(t *testing.T) {
+	cases := []struct {
+		baseten, blaxel string
+		want            bool
+	}{
+		{"true", "", true},
+		{"1", "", true},
+		{"", "true", true},
+		{"  ", "true", true},
+		{"true", "false", true},
+		{"false", "true", false},
+		{"maybe", "true", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		t.Setenv(EnvBasetenEnabled, c.baseten)
+		t.Setenv(EnvEnabled, c.blaxel)
+		if got := enabled(); got != c.want {
+			t.Fatalf("enabled() with %s=%q %s=%q = %v, want %v", EnvBasetenEnabled, c.baseten, EnvEnabled, c.blaxel, got, c.want)
+		}
+	}
+}
+
+func TestGetPrefersBasetenUser(t *testing.T) {
+	u := currentUser(t)
+	if u.Uid == "0" {
+		t.Skip("requires a non-root test user")
+	}
+	reset(t)
+	t.Setenv(EnvBasetenEnabled, "true")
+	t.Setenv(EnvBasetenUser, u.Username)
+	t.Setenv(EnvUser, "no-such-user-9d1f")
+
+	id := Get()
+	if id == nil || id.Name != u.Username {
+		t.Fatalf("Get() = %+v, want %q", id, u.Username)
+	}
+	if source != EnvBasetenUser {
+		t.Fatalf("source = %q, want %q", source, EnvBasetenUser)
+	}
+}
+
+func TestGetFallsBackToBlaxelUser(t *testing.T) {
+	u := currentUser(t)
+	if u.Uid == "0" {
+		t.Skip("requires a non-root test user")
+	}
+	reset(t)
+	t.Setenv(EnvBasetenEnabled, "true")
+	t.Setenv(EnvUser, u.Username)
+	t.Setenv(EnvEnabled, "")
+
+	id := Get()
+	if id == nil || id.Name != u.Username {
+		t.Fatalf("Get() = %+v, want %q", id, u.Username)
+	}
+	if source != EnvUser {
+		t.Fatalf("source = %q, want %q", source, EnvUser)
+	}
 }
 
 func TestGetIgnoresEnvironmentWhenDisabled(t *testing.T) {
