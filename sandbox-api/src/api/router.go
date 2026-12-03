@@ -20,6 +20,7 @@ import (
 	"github.com/blaxel-ai/sandbox-api/src/handler"
 	"github.com/blaxel-ai/sandbox-api/src/handler/archive"
 	"github.com/blaxel-ai/sandbox-api/src/lib/audit"
+	"github.com/blaxel-ai/sandbox-api/src/lib/platform"
 )
 
 // SetupRouter configures all the routes for the Sandbox API
@@ -513,7 +514,7 @@ func sandboxHost(env, workspace, workspaceID, name, region string) string {
 	if workspace == "" || workspaceID == "" || name == "" || region == "" {
 		return ""
 	}
-	baseten := strings.HasPrefix(workspace, "baseten-")
+	baseten := platform.IsBasetenWorkspace(workspace)
 	var domain string
 	switch {
 	case env == "prod" && baseten:
