@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,5 +105,31 @@ func TestLocalHitRefreshesFilesOlderThanAnHour(t *testing.T) {
 		if info, _ := os.Stat(path); !info.ModTime().Equal(halfHourAgo) {
 			t.Errorf("%s was refreshed although it was used %v ago", path, time.Since(info.ModTime()).Round(time.Minute))
 		}
+	}
+}
+
+func TestSeedLeavesAnEntryAJobAlreadyWrote(t *testing.T) {
+	s := newStore(t)
+	actionID := cacheID("used by the job")
+	used := entry{outputID: cacheID("job output"), size: 1, time: time.Now()}
+	if err := s.writeEntry(actionID, used); err != nil {
+		t.Fatal(err)
+	}
+	seeded := entry{outputID: cacheID("indexed output"), size: 2, time: time.Now().Add(-time.Hour)}
+	if err := s.seedEntry(actionID, seeded, time.Now().Add(-seedAge)); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("seeding over the job's entry returned %v, want it to find the entry there", err)
+	}
+	data, err := os.ReadFile(s.entryPath(actionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := parseEntry(string(data)); err != nil || got.outputID != used.outputID || got.size != used.size {
+		t.Fatalf("entry is %q, want the job's %q", data, used.String())
+	}
+	if info, _ := os.Stat(s.entryPath(actionID)); time.Since(info.ModTime()) > time.Minute {
+		t.Errorf("the job's entry looks used %v ago, a push would leave it out of the index", time.Since(info.ModTime()).Round(time.Minute))
+	}
+	if temps, _ := filepath.Glob(filepath.Join(s.dir, ".tmp-*")); len(temps) > 0 {
+		t.Errorf("left temp files: %v", temps)
 	}
 }
