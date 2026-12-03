@@ -229,6 +229,7 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Description
 // @Description Streaming: with `Accept: application/x-ndjson` (or `Accept: text/event-stream`, kept for compatibility) the response is NDJSON (`Content-Type: application/x-ndjson`), not SSE: one JSON object per line, `{"type": "...", "data": "..."}`.
 // @Description `type` is `stdout` or `stderr` (`data` is a raw output chunk, sent as soon as the process writes it, newlines included; if the process finished before any chunk was streamed, its output is sent instead as one event per line, without the newline), `keepalive` (every 5 seconds, no data), `error` (`data` is the message, ends the stream) or `result` (last event, `data` is the ProcessResponse as a JSON string).
+// @Description An event whose `data` is not valid UTF-8, such as binary output or a character split across two chunks, has `encoding: "base64"` and base64 `data`: decode it before concatenating the bytes of each stream.
 // @Tags process
 // @Accept json
 // @Produce json
@@ -921,12 +922,6 @@ type JSONStreamWriter struct {
 	mu       sync.Mutex
 }
 
-// StreamEvent represents a JSON streaming event
-type StreamEvent struct {
-	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
-}
-
 func (w *JSONStreamWriter) LogStreamContext() context.Context {
 	return w.gin.Request.Context()
 }
@@ -957,8 +952,7 @@ func (w *JSONStreamWriter) WriteEvent(eventType string, data string) (int, error
 		w.sentData = true
 	}
 
-	event := StreamEvent{Type: eventType, Data: data}
-	eventJSON, err := json.Marshal(event)
+	eventJSON, err := json.Marshal(newProcessLogEvent(eventType, data))
 	if err != nil {
 		return 0, err
 	}
