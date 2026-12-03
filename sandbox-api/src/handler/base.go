@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/blaxel-ai/sandbox-api/src/lib/platform"
 	"github.com/gin-gonic/gin"
 )
 
@@ -91,10 +92,14 @@ type WelcomeResponse struct {
 }
 
 func (h *BaseHandler) HandleWelcome(c *gin.Context) {
+	product, documentation := "Blaxel", "https://docs.blaxel.ai/Sandboxes/Overview"
+	if platform.Baseten() {
+		product, documentation = "Baseten", "https://docs.baseten.co/sandboxes/overview"
+	}
 	c.JSON(http.StatusOK, WelcomeResponse{
-		Message:       "Welcome to your Blaxel Sandbox. Discover your capabilities here: " + sandboxAPIReference,
+		Message:       "Welcome to your " + product + " Sandbox. Discover your capabilities here: " + sandboxAPIReference,
 		APIReference:  sandboxAPIReference,
-		Documentation: "https://docs.blaxel.ai/Sandboxes/Overview",
+		Documentation: documentation,
 		Description:   "This sandbox provides a full-featured environment for running code securely. Visit the documentation to learn how to manage processes, access the filesystem, and more.",
 	})
 }
