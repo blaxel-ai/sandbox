@@ -63,15 +63,12 @@ case "$runner" in
   exit 1
   ;;
 esac
-go_build_cache=$runner/cache/go-build
-go_build_cache_limit_kb=$((30 * 1024 * 1024))
-
-trim_go_build_cache() {
-  [ -d "$go_build_cache" ] || return 0
+trim_go_caches() {
+  [ -d "$runner/cache/go-build" ] || [ -d "$runner/cache/go-prog" ] || return 0
   used_kb=$(df -Pk "$runner" 2>/dev/null | awk 'NR == 2 { print $3 }')
-  [ "${used_kb:-0}" -gt "$go_build_cache_limit_kb" ] || return 0
-  echo "$runner has more than 30 GB in use: clearing the Go build cache"
-  rm -rf "$go_build_cache"
+  [ "${used_kb:-0}" -gt $((30 * 1024 * 1024)) ] || return 0
+  echo "$runner has more than 30 GB in use: clearing the Go build caches"
+  rm -rf "$runner/cache/go-build" "$runner/cache/go-prog"
 }
 
 trusted_run() {
@@ -137,5 +134,5 @@ else
   fi
 fi
 link_tools
-trim_go_build_cache
+trim_go_caches
 mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
