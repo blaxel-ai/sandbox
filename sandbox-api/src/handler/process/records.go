@@ -183,7 +183,8 @@ func (pm *ProcessManager) writePending(token string, rec pendingRecord) (string,
 // probeRecordStorage checks that a record can be written now, so a caller
 // that must answer before the start (a streamed response, committed as a 200
 // first) can report storage it cannot use. The start writes again, and fails
-// on its own if storage breaks in between.
+// on its own if storage breaks in between. Each probe writes its own file:
+// concurrent probes sharing one name would remove each other's.
 func (pm *ProcessManager) probeRecordStorage() error {
 	if !pm.persist {
 		return nil
@@ -192,11 +193,16 @@ func (pm *ProcessManager) probeRecordStorage() error {
 	if err != nil {
 		return err
 	}
-	const probe = ".probe"
-	if err := writeRecordFile(dir, probe, struct{}{}); err != nil {
+	probe, err := os.CreateTemp(dir, ".probe-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(dir, probe))
+	defer os.Remove(probe.Name())
+	_, err = probe.Write([]byte("{}"))
+	if closeErr := probe.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func removePending(path string) {

@@ -522,3 +522,32 @@ func TestAliasIdentifierForAPIDStillInUse(t *testing.T) {
 		t.Fatalf("alias = %s, want %s", got, want)
 	}
 }
+
+// Probes run concurrently (streamed starts check under the read lock): one
+// must not remove another's file and report usable storage as unusable.
+func TestConcurrentStorageProbesSucceed(t *testing.T) {
+	pm, _ := newDurableManager(t)
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- pm.probeRecordStorage()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("probe: %v", err)
+		}
+	}
+	entries, err := os.ReadDir(GetRecordDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("probes left %d files behind", len(entries))
+	}
+}
