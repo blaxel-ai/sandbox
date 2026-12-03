@@ -237,7 +237,7 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Description Streaming: with `Accept: application/x-ndjson` (or `Accept: text/event-stream`, kept for compatibility) the response is NDJSON (`Content-Type: application/x-ndjson`), not SSE: one JSON object per line, `{"type": "...", "data": "..."}`.
 // @Description `type` is `stdout` or `stderr` (`data` is a raw output chunk, sent as soon as the process writes it, newlines included; if the process finished before any chunk was streamed, its output is sent instead as one event per line, without the newline), `keepalive` (every 5 seconds, no data), `error` (`data` is the message, ends the stream) or `result` (last event, `data` is the ProcessResponse as a JSON string).
 // @Description
-// @Description Idempotency: send an `Idempotency-Key` header (or the `idempotencyKey` field) to make a retry safe, for example after a gateway error that does not say whether the request reached the sandbox. A request whose key was already used returns the process the first request started, with 200 and the header `Idempotent-Replayed: true` (JSON responses only), and runs nothing. Reusing a key with a different command, workingDir or name returns 409, as does a key whose first request was cut short by a sandbox-api restart while starting its process.
+// @Description Idempotency: send an `Idempotency-Key` header (or the `idempotencyKey` field) to make a retry safe, for example after a gateway error that does not say whether the request reached the sandbox. A request whose key was already used returns the process the first request started, with 200 and the header `Idempotent-Replayed: true` (JSON responses only), and runs nothing. Reusing a key with a different command, workingDir or name returns 409, as does a key whose first request was cut short by a sandbox-api restart while starting its process, or whose process has left the process table because the OS gave its PID to a newer one. If the key cannot be saved, nothing is started and the response is 503.
 // @Description
 // @Description A name is checked atomically with the start: of two requests with the same name, only one starts while the other gets 400. The process table is saved on every start and exit, so processes stay listed across a sandbox-api restart.
 // @Tags process
@@ -251,6 +251,7 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Failure 409 {object} ErrorResponse "Idempotency key already used with a different request, or its first request was interrupted by a sandbox-api restart"
 // @Failure 422 {object} ErrorResponse "Unprocessable entity"
 // @Failure 500 {object} ErrorResponse "Internal server error"
+// @Failure 503 {object} ErrorResponse "The idempotency key could not be saved; nothing was started"
 // @Router /process [post]
 func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	if wantsProcessStream(c.GetHeader("Accept")) {
@@ -362,6 +363,11 @@ func startError(err error) (int, error) {
 		return http.StatusConflict, process.ErrIdempotencyKeyMismatch
 	case errors.Is(err, process.ErrIdempotencyKeyInterrupted):
 		return http.StatusConflict, process.ErrIdempotencyKeyInterrupted
+	case errors.Is(err, process.ErrIdempotencyKeyEvicted):
+		return http.StatusConflict, process.ErrIdempotencyKeyEvicted
+	case errors.Is(err, process.ErrIdempotencyNotDurable):
+		// Nothing started: the same request can be retried.
+		return http.StatusServiceUnavailable, err
 	default:
 		return http.StatusUnprocessableEntity, err
 	}

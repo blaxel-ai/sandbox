@@ -69,6 +69,15 @@ type ProcessState struct {
 	// record so a retry after a sandbox-api restart still finds it.
 	IdempotencyKey         string `json:"idempotencyKey,omitempty"`
 	IdempotencyFingerprint string `json:"idempotencyFingerprint,omitempty"`
+
+	// RecordID names the process's durable record and tells apart processes
+	// that had the same PID. CreatedAt is when it was first started.
+	RecordID  string    `json:"recordId,omitempty"`
+	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// ProcessStartTicks is when the kernel started the current run. Unlike the
+	// command line, it survives the shell exec-ing its last command, and it
+	// tells a reused PID apart. Zero where it could not be read.
+	ProcessStartTicks uint64 `json:"processStartTicks,omitempty"`
 }
 
 // ManagerState represents the full state of the process manager
@@ -212,6 +221,9 @@ func processStateLocked(proc *ProcessInfo, withTails bool) ProcessState {
 
 		IdempotencyKey:         proc.IdempotencyKey,
 		IdempotencyFingerprint: proc.idempotencyFingerprint,
+		RecordID:               proc.recordID,
+		CreatedAt:              proc.createdAt,
+		ProcessStartTicks:      proc.startTicks,
 	}
 
 	if !withTails && st.LogFormat == structuredLogFormat {
@@ -252,11 +264,8 @@ func (pm *ProcessManager) LoadState() error {
 	}
 
 	records, pending := pm.readRecords()
-	for pid, rec := range records {
-		if _, ok := state.Processes[pid]; !ok || !rec.UpdatedAt.Before(state.SavedAt) {
-			state.Processes[pid] = rec.ProcessState
-		}
-	}
+	var evicted []ProcessState
+	state.Processes, evicted = mergeProcessStates(state, records)
 
 	logrus.WithFields(logrus.Fields{
 		"version":      state.Version,
@@ -312,6 +321,9 @@ func (pm *ProcessManager) LoadState() error {
 			terminationRequested:   procState.TerminationRequested,
 			EffectiveWorkingDir:    procState.EffectiveWorkingDir,
 			idempotencyFingerprint: procState.IdempotencyFingerprint,
+			recordID:               procState.RecordID,
+			createdAt:              procState.CreatedAt,
+			startTicks:             procState.ProcessStartTicks,
 
 			PID:              procState.PID,
 			Name:             procState.Name,
@@ -343,6 +355,14 @@ func (pm *ProcessManager) LoadState() error {
 			stderr:           newLogBuffer(),
 			logs:             newLogBuffer(),
 			logWriters:       make([]io.Writer, 0),
+		}
+
+		// Entries from before records had an identity get one now.
+		if proc.recordID == "" {
+			proc.recordID = newRecordID()
+		}
+		if proc.createdAt.IsZero() {
+			proc.createdAt = proc.StartedAt
 		}
 
 		// Restore accumulated logs from saved state
@@ -385,9 +405,8 @@ func (pm *ProcessManager) LoadState() error {
 		}
 
 		if isRunning && procState.Status == StatusRunning {
-			// Verify the process command matches what we expect
-			// This prevents adopting arbitrary processes that happen to have the same PID
-			if !verifyProcessCommand(proc.ProcessPid, proc.Command) {
+			// Verify it is the same process, not another that took its PID.
+			if !sameProcess(proc.ProcessPid, procState) {
 				logrus.WithFields(logrus.Fields{
 					"pid":         proc.PID,
 					"name":        proc.Name,
@@ -481,7 +500,7 @@ func (pm *ProcessManager) LoadState() error {
 		pm.processes[pid] = proc
 	}
 
-	pm.indexIdempotencyKeysLocked(pending)
+	pm.indexIdempotencyKeysLocked(pending, evicted)
 
 	logrus.WithFields(logrus.Fields{
 		"totalProcesses":    len(state.Processes),
@@ -556,9 +575,13 @@ func isProcessRunning(pid int) bool {
 
 // reapZombieProcess attempts to reap a zombie process and get its exit code
 // Returns the exit code if available, or 0 if we couldn't determine it
-func reapZombieProcess(pid int) int {
+//
+// known is false when the status cannot be had: a sandbox-api restarted after a
+// crash is not the parent of the processes it adopted, so their exit status
+// went to whoever reaped them. That is not a success.
+func reapZombieProcess(pid int) (exitCode int, known bool) {
 	if pid <= 0 {
-		return 0
+		return 0, false
 	}
 
 	// Try to wait on the process to reap it
@@ -572,7 +595,7 @@ func reapZombieProcess(pid int) int {
 			"pid":   pid,
 			"error": err,
 		}).Debug("Could not reap process (not our child)")
-		return 0
+		return 0, false
 	}
 
 	if wpid == pid {
@@ -588,10 +611,10 @@ func reapZombieProcess(pid int) int {
 			"pid":      pid,
 			"exitCode": exitCode,
 		}).Debug("Successfully reaped zombie process")
-		return exitCode
+		return exitCode, true
 	}
 
-	return 0
+	return 0, false
 }
 
 // readLogsSince safely reads log content from a file starting at a given offset.
@@ -757,14 +780,19 @@ func (pm *ProcessManager) monitorAdoptedProcess(proc *ProcessInfo) {
 
 			if !isRunning {
 				// Reap before publishing the terminal tuple, just as for a new child.
-				exitCode := reapZombieProcess(proc.ProcessPid)
+				exitCode, known := reapZombieProcess(proc.ProcessPid)
 				now := time.Now()
 				pm.mu.Lock()
 				proc.runExited = true
 				proc.CompletedAt = &now
 				proc.ExitCode = exitCode
 				proc.Status = StatusCompleted
-				if exitCode != 0 {
+				if !known {
+					// Unknown, as for a process found dead at startup: reporting
+					// a success nobody observed would mislead a caller.
+					proc.ExitCode = -1
+					proc.Status = StatusFailed
+				} else if exitCode != 0 {
 					proc.Status = StatusFailed
 				}
 				if proc.terminationRequested != "" {

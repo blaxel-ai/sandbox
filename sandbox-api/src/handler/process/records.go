@@ -29,7 +29,11 @@ import (
 const (
 	recordPrefix  = "p-"
 	pendingPrefix = "k-"
-	recordSuffix  = ".json"
+
+	// legacyRecordIDPrefix stands for the identity of a state-file entry
+	// written before records had one.
+	legacyRecordIDPrefix = "pid:"
+	recordSuffix         = ".json"
 )
 
 // processRecord is ProcessState plus the time it was written, so LoadState can
@@ -86,7 +90,12 @@ func ensureRecordDir() (string, error) {
 	return dir, nil
 }
 
-func recordFileName(pid string) string { return recordPrefix + logFileName(pid) + recordSuffix }
+// recordFileName names a process' record by its own identity, not its PID: the
+// OS reuses PIDs, and the record of the earlier process (and its key) must
+// survive the later one.
+func recordFileName(recordID string) string {
+	return recordPrefix + logFileName(recordID) + recordSuffix
+}
 
 func pendingFileName(token string) string { return pendingPrefix + logFileName(token) + recordSuffix }
 
@@ -117,28 +126,24 @@ func writeRecordFile(dir, name string, v any) error {
 // persistProcess writes p's record. It must be called without pm.mu held. The
 // record lock serializes writers, and the state is read inside it, so whichever
 // write lands last carries the latest state.
-func (pm *ProcessManager) persistProcess(p *ProcessInfo) {
+func (pm *ProcessManager) persistProcess(p *ProcessInfo) error {
 	if !pm.persist || p == nil {
-		return
+		return nil
 	}
 	pm.recordMu.Lock()
 	defer pm.recordMu.Unlock()
 
 	pm.mu.RLock()
-	current := pm.processes[p.PID] == p
 	state := processStateLocked(p, false)
 	pm.mu.RUnlock()
-	if !current {
-		// The PID was reused by a newer process, whose record this would clobber.
-		return
-	}
 	dir, err := ensureRecordDir()
 	if err == nil {
-		err = writeRecordFile(dir, recordFileName(p.PID), processRecord{ProcessState: state, UpdatedAt: time.Now()})
+		err = writeRecordFile(dir, recordFileName(state.RecordID), processRecord{ProcessState: state, UpdatedAt: time.Now()})
 	}
 	if err != nil {
 		logrus.WithError(err).WithField("pid", p.PID).Warn("Failed to persist the process record; a sandbox-api restart would lose it")
 	}
+	return err
 }
 
 // persistAll writes the record of every process, after LoadState rebuilt the
@@ -154,25 +159,25 @@ func (pm *ProcessManager) persistAll() {
 	}
 	pm.mu.RUnlock()
 	for _, p := range all {
-		pm.persistProcess(p)
+		_ = pm.persistProcess(p)
 	}
 }
 
 // writePending records a key reservation before the spawn. It reports the file
-// to remove once the process' record is written, or "" when nothing was written.
-func (pm *ProcessManager) writePending(token string, rec pendingRecord) string {
+// to remove once the process' record is written, "" when persistence is off.
+func (pm *ProcessManager) writePending(token string, rec pendingRecord) (string, error) {
 	if !pm.persist || rec.IdempotencyKey == "" {
-		return ""
+		return "", nil
 	}
 	dir, err := ensureRecordDir()
-	if err == nil {
-		name := pendingFileName(token)
-		if err = writeRecordFile(dir, name, rec); err == nil {
-			return filepath.Join(dir, name)
-		}
+	if err != nil {
+		return "", err
 	}
-	logrus.WithError(err).Warn("Failed to persist an idempotency key reservation; a sandbox-api restart during the spawn could run the command again")
-	return ""
+	name := pendingFileName(token)
+	if err := writeRecordFile(dir, name, rec); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, name), nil
 }
 
 func removePending(path string) {
@@ -183,8 +188,8 @@ func removePending(path string) {
 
 // readRecords reads every process record and pending key reservation.
 // Unreadable files are skipped: one bad record must not lose the others.
-func (pm *ProcessManager) readRecords() (map[string]processRecord, []pendingRecord) {
-	records := map[string]processRecord{}
+func (pm *ProcessManager) readRecords() ([]processRecord, []pendingRecord) {
+	var records []processRecord
 	var pending []pendingRecord
 	if !pm.persist {
 		return records, nil
@@ -218,7 +223,7 @@ func (pm *ProcessManager) readRecords() (map[string]processRecord, []pendingReco
 				logrus.WithError(err).WithField("file", name).Warn("LoadState: skipping a malformed process record")
 				continue
 			}
-			records[rec.PID] = rec
+			records = append(records, rec)
 		case strings.HasPrefix(name, pendingPrefix):
 			var rec pendingRecord
 			if err := json.Unmarshal(data, &rec); err != nil || rec.IdempotencyKey == "" {
@@ -228,4 +233,59 @@ func (pm *ProcessManager) readRecords() (map[string]processRecord, []pendingReco
 		}
 	}
 	return records, pending
+}
+
+// mergeProcessStates rebuilds the process table from the state file and the
+// records. The same process may appear in both: the newer copy wins. Distinct
+// processes may share a PID, reused by the OS: the one created last owns it,
+// and the others are returned as evicted, so their keys are kept but answer
+// for no other process.
+func mergeProcessStates(snapshot ManagerState, records []processRecord) (map[string]ProcessState, []ProcessState) {
+	idOf := func(st ProcessState) string {
+		if st.RecordID != "" {
+			return st.RecordID
+		}
+		return legacyRecordIDPrefix + st.PID
+	}
+	byID := make(map[string]ProcessState, len(snapshot.Processes)+len(records))
+	for _, st := range snapshot.Processes {
+		byID[idOf(st)] = st
+	}
+	for _, rec := range records {
+		id := idOf(rec.ProcessState)
+		if _, ok := byID[id]; !ok || !rec.UpdatedAt.Before(snapshot.SavedAt) {
+			byID[id] = rec.ProcessState
+		}
+	}
+	created := func(st ProcessState) time.Time {
+		if !st.CreatedAt.IsZero() {
+			return st.CreatedAt
+		}
+		return st.StartedAt
+	}
+	// newer reports whether a should own the PID over b. On a tie (a state
+	// file written before records carried an identity, and the record the
+	// next start wrote for the same process) the record is the newer copy.
+	newer := func(a, b ProcessState) bool {
+		ca, cb := created(a), created(b)
+		if !ca.Equal(cb) {
+			return ca.After(cb)
+		}
+		return a.RecordID != "" && b.RecordID == ""
+	}
+	merged := make(map[string]ProcessState, len(byID))
+	var evicted []ProcessState
+	for _, st := range byID {
+		cur, ok := merged[st.PID]
+		switch {
+		case !ok:
+			merged[st.PID] = st
+		case newer(st, cur):
+			evicted = append(evicted, cur)
+			merged[st.PID] = st
+		default:
+			evicted = append(evicted, st)
+		}
+	}
+	return merged, evicted
 }

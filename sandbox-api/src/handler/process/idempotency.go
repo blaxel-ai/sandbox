@@ -29,6 +29,12 @@ var (
 	// ErrIdempotencyKeyInterrupted: sandbox-api died while the first request
 	// with this key was spawning its process, so whether the command started is
 	// unknown. It is not started again.
+	// ErrIdempotencyKeyEvicted: the process the key started left the table, a
+	// newer process having taken its PID. It is not run again.
+	ErrIdempotencyKeyEvicted = errors.New("the process first started with this idempotency key is no longer in the process table (a newer process took its PID); it is not run again")
+	// ErrIdempotencyNotDurable: the key could not be saved, so a sandbox-api
+	// restart could not honour it. Nothing was started; the request can be retried.
+	ErrIdempotencyNotDurable     = errors.New("the idempotency key could not be saved; nothing was started")
 	ErrIdempotencyKeyInterrupted = errors.New("the request first made with this idempotency key was interrupted by a sandbox-api restart while starting its process; it may or may not have started, so it is not run again")
 )
 
@@ -73,6 +79,7 @@ type keyEntry struct {
 	proc        *ProcessInfo  // nil until the spawn succeeded
 	ready       chan struct{} // closed once the spawn succeeded or failed
 	interrupted bool
+	evicted     bool
 }
 
 // idempotencyFingerprint identifies the request a key was first used with, so
@@ -112,7 +119,11 @@ func (pm *ProcessManager) reserveStart(opts StartOptions, name, fingerprint stri
 				select {
 				case <-e.ready:
 					proc := e.proc
+					evicted := e.evicted || proc == nil || pm.processes[proc.PID] != proc
 					pm.mu.Unlock()
+					if evicted {
+						return nil, nil, ErrIdempotencyKeyEvicted
+					}
 					return proc, nil, nil
 				default:
 				}
@@ -210,6 +221,9 @@ func (pm *ProcessManager) CheckStart(opts StartOptions, command, workingDir, nam
 			if e.interrupted {
 				return ErrIdempotencyKeyInterrupted
 			}
+			if e.evicted {
+				return ErrIdempotencyKeyEvicted
+			}
 			// A replay: the name check does not apply to it.
 			return nil
 		}
@@ -220,9 +234,22 @@ func (pm *ProcessManager) CheckStart(opts StartOptions, command, workingDir, nam
 	return nil
 }
 
+// evictKeyLocked keeps the key of a process leaving the table, a newer one
+// having taken its PID, without letting it resolve to that newer process.
+// pm.mu must be held.
+func (pm *ProcessManager) evictKeyLocked(old *ProcessInfo) {
+	if old.IdempotencyKey == "" {
+		return
+	}
+	if e := pm.keys[old.IdempotencyKey]; e != nil && e.proc == old {
+		pm.keys[old.IdempotencyKey] = &keyEntry{fingerprint: e.fingerprint, ready: e.ready, evicted: true}
+	}
+}
+
 // indexIdempotencyKeysLocked rebuilds the key index after LoadState. A pending
-// reservation that no process claims was interrupted mid-spawn. pm.mu must be held.
-func (pm *ProcessManager) indexIdempotencyKeysLocked(pending []pendingRecord) {
+// reservation that no process claims was interrupted mid-spawn; the keys of
+// evicted processes stay taken. pm.mu must be held.
+func (pm *ProcessManager) indexIdempotencyKeysLocked(pending []pendingRecord, evicted []ProcessState) {
 	closed := make(chan struct{})
 	close(closed)
 	for _, p := range pm.processes {
@@ -233,6 +260,12 @@ func (pm *ProcessManager) indexIdempotencyKeysLocked(pending []pendingRecord) {
 			continue
 		}
 		pm.keys[p.IdempotencyKey] = &keyEntry{fingerprint: p.idempotencyFingerprint, proc: p, ready: closed}
+	}
+	for _, st := range evicted {
+		if _, ok := pm.keys[st.IdempotencyKey]; ok || st.IdempotencyKey == "" {
+			continue
+		}
+		pm.keys[st.IdempotencyKey] = &keyEntry{fingerprint: st.IdempotencyFingerprint, ready: closed, evicted: true}
 	}
 	for _, rec := range pending {
 		if _, ok := pm.keys[rec.IdempotencyKey]; ok {

@@ -128,6 +128,9 @@ type ProcessInfo struct {
 	runExited              bool                    // Wait has returned; no live OS process may be signalled.
 	skipExitWebhook        bool                    // Protected by ProcessManager.mu; an archive stops it to relaunch it elsewhere.
 	idempotencyFingerprint string                  // Request the key was first used with; immutable
+	recordID               string                  // Names its durable record; immutable
+	createdAt              time.Time               // When the API first started it; StartedAt moves on restart. Immutable
+	startTicks             uint64                  // Kernel start time of the current run; protected by ProcessManager.mu
 
 	WorkingDir string `json:"workingDir"`
 
@@ -573,16 +576,23 @@ func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command str
 	// Capture inherited cwd once per run without setting cmd.Dir: an unprivileged
 	// child may inherit a directory it cannot chdir into.
 	process.EffectiveWorkingDir = effectiveWorkingDir(workingDir)
+	process.recordID = instanceID.String()
+	process.createdAt = process.StartedAt
 	if opts.IdempotencyKey != "" {
 		process.idempotencyFingerprint = fingerprint
 		// Durable before the spawn: a sandbox-api that dies between the spawn
-		// and the record below must not let a retry run the command again.
-		reservation.pendingFile = pm.writePending(instanceID.String(), pendingRecord{
+		// and the record below must not let a retry run the command again. A
+		// key that cannot be saved promises nothing, so nothing is spawned.
+		pendingFile, err := pm.writePending(instanceID.String(), pendingRecord{
 			IdempotencyKey:         opts.IdempotencyKey,
 			IdempotencyFingerprint: fingerprint,
 			Name:                   name,
 			ReservedAt:             time.Now(),
 		})
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrIdempotencyNotDurable, err)
+		}
+		reservation.pendingFile = pendingFile
 	}
 	// Start the process
 	if err := cmd.Start(); err != nil {
@@ -592,6 +602,8 @@ func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command str
 	started = true
 	process.PID = fmt.Sprintf("%d", cmd.Process.Pid)
 	process.ProcessPid = cmd.Process.Pid
+	process.startTicks = processStartTicks(process.ProcessPid)
+
 	oom.PreferAsVictim(process.ProcessPid)
 
 	// Close the write handles in parent - child has its own FDs
@@ -618,12 +630,18 @@ func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command str
 	// Store process in memory. The key and name reservations are released in
 	// the same section, so no lookup sees neither the reservation nor the process.
 	pm.mu.Lock()
+	if old := pm.processes[process.PID]; old != nil {
+		// The OS reused the PID of an earlier process, which this one now
+		// replaces in the table: its key must not resolve to this process.
+		pm.evictKeyLocked(old)
+	}
 	pm.processes[process.PID] = process
 	pm.commitStartLocked(reservation, process)
 	pm.mu.Unlock()
 	committed = true
-	pm.persistProcess(process)
-	if reservation != nil {
+	// The reservation stays until the record that replaces it is written:
+	// without either, a restarted sandbox-api would run the key again.
+	if err := pm.persistProcess(process); err == nil && reservation != nil {
 		removePending(reservation.pendingFile)
 	}
 
@@ -1079,6 +1097,8 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	}
 	started = true
 	oldProcess.ProcessPid = cmd.Process.Pid
+	oldProcess.startTicks = processStartTicks(cmd.Process.Pid)
+
 	oldProcess.EffectiveWorkingDir = effectiveDir
 	oldProcess.runExited = false
 	oldProcess.RestartCount++

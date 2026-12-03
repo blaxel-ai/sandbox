@@ -3,8 +3,10 @@ package process
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -311,5 +313,179 @@ func waitFinished(t *testing.T, pm *ProcessManager, pid string) {
 	case <-finished:
 	case <-time.After(15 * time.Second):
 		t.Fatalf("process %s did not finish", pid)
+	}
+}
+
+// A key that cannot be saved promises nothing across a restart, so the start
+// is refused before anything runs. Without a key, a start still runs.
+func TestKeyedStartRefusedWhenItCannotBeSaved(t *testing.T) {
+	pm, dir := newDurableManager(t)
+	killAll(t, pm)
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_STATE_FILE", filepath.Join(blocker, "state.json"))
+	marker := filepath.Join(dir, "ran")
+
+	if _, _, err := startWithKey(pm, "k", "touch "+marker, "", ""); !errors.Is(err, ErrIdempotencyNotDurable) {
+		t.Fatalf("err %v, want ErrIdempotencyNotDurable", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the command ran although its key could not be saved")
+	}
+	if n := len(pm.ListProcesses()); n != 0 {
+		t.Fatalf("%d processes in the table, want 0", n)
+	}
+	// The key is free: once storage works again, the same request runs.
+	t.Setenv("SANDBOX_STATE_FILE", filepath.Join(dir, "state.json"))
+	if _, replayed, err := startWithKey(pm, "k", "touch "+marker, "", ""); err != nil || replayed {
+		t.Fatalf("retry: replayed %v err %v", replayed, err)
+	}
+
+	t.Setenv("SANDBOX_STATE_FILE", filepath.Join(blocker, "state.json"))
+	if _, _, err := startWithKey(pm, "", "true", "", ""); err != nil {
+		t.Fatalf("unkeyed start: %v", err)
+	}
+}
+
+// The OS reuses PIDs. A key must not resolve to the newer process that took
+// its process's PID, in memory or after a restart.
+func TestKeyOfAProcessWhosePIDWasReused(t *testing.T) {
+	pm, _ := newDurableManager(t)
+	killAll(t, pm)
+	pid, _, err := startWithKey(pm, "report", "true", "", "report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFinished(t, pm, pid)
+
+	// What a new start under the same OS PID does to the table.
+	pm.mu.Lock()
+	old := pm.processes[pid]
+	newer := &ProcessInfo{PID: pid, Name: "worker", Command: "sleep 30", Status: StatusCompleted,
+		StartedAt: time.Now(), recordID: newRecordID(), createdAt: time.Now(),
+		Done: make(chan struct{}), Finished: make(chan struct{}), TailDone: make(chan struct{})}
+	pm.evictKeyLocked(old)
+	pm.processes[pid] = newer
+	pm.mu.Unlock()
+	if err := pm.persistProcess(newer); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := startWithKey(pm, "report", "true", "", "report"); !errors.Is(err, ErrIdempotencyKeyEvicted) {
+		t.Fatalf("in memory: err %v, want ErrIdempotencyKeyEvicted", err)
+	}
+
+	// Both records survive, under their own names; after a restart the newer
+	// process owns the PID and the key is still not run again.
+	restarted := NewProcessManager()
+	restarted.persist = true
+	if err := restarted.LoadState(); err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := restarted.GetProcessByIdentifier(pid); !ok || p.Name != "worker" {
+		t.Fatalf("PID %s restored as %+v, want the worker", pid, p)
+	}
+	if _, _, err := startWithKey(restarted, "report", "true", "", "report"); !errors.Is(err, ErrIdempotencyKeyEvicted) {
+		t.Fatalf("after restart: err %v, want ErrIdempotencyKeyEvicted", err)
+	}
+}
+
+// A shell that execs its last command changes its command line but not its
+// PID; the kernel start time still identifies it, and tells a reused PID apart.
+func TestSameProcessByStartTime(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	pm, _ := newDurableManager(t)
+	killAll(t, pm)
+	pid, err := pm.StartProcessWithOptions(StartOptions{}, `W=/bin/sleep; exec "$W" 30`, "", "", nil, false, 0, false, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pm.processByPID(pid)
+	pm.mu.RLock()
+	st := processStateLocked(p, false)
+	pm.mu.RUnlock()
+	if st.ProcessStartTicks == 0 {
+		t.Fatal("start time not recorded")
+	}
+	time.Sleep(200 * time.Millisecond) // let the shell exec
+	if !sameProcess(p.ProcessPid, st) {
+		t.Fatal("the exec'd process was not recognised as the same process")
+	}
+	st.ProcessStartTicks++
+	if sameProcess(p.ProcessPid, st) {
+		t.Fatal("a different start time was taken for the same process")
+	}
+}
+
+// A restarted sandbox-api is not the parent of the processes it adopts, so it
+// cannot learn how they exited. That is reported as unknown, not as success.
+func TestAdoptedProcessWithUnknownExitIsNotASuccess(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("adoption needs /proc")
+	}
+	pm, dir := newDurableManager(t)
+	// A grandchild: this test process cannot wait for it, as a restarted
+	// sandbox-api cannot wait for what the previous one started.
+	pidFile := filepath.Join(dir, "pid")
+	if err := exec.Command("sh", "-c", "sleep 2 >/dev/null 2>&1 & echo $! > "+pidFile).Run(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	osPid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	dirRec, err := ensureRecordDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := ProcessState{PID: strconv.Itoa(osPid), Name: "orphan", Command: "sleep 2", ProcessPid: osPid,
+		StartedAt: time.Now(), Status: StatusRunning, RecordID: "orphan", ProcessStartTicks: processStartTicks(osPid)}
+	if err := writeRecordFile(dirRec, recordFileName("orphan"), processRecord{ProcessState: st, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.LoadState(); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := pm.GetProcessByIdentifier("orphan")
+	if !ok || p.Status != StatusRunning {
+		t.Fatalf("not adopted: %v %+v", ok, p)
+	}
+	waitFinished(t, pm, st.PID)
+	p, _ = pm.GetProcessByIdentifier("orphan")
+	if p.Status != StatusFailed || p.ExitCode != -1 {
+		t.Fatalf("adopted process ended as %s/%d, want failed/-1", p.Status, p.ExitCode)
+	}
+}
+
+// Ports are waited for on the current run's OS PID, which a restart changes.
+func TestCurrentOSPidFollowsRestarts(t *testing.T) {
+	pm, dir := newDurableManager(t)
+	killAll(t, pm)
+	marker := filepath.Join(dir, "once")
+	cmd := `if [ ! -f "` + marker + `" ]; then touch "` + marker + `"; exit 1; fi; sleep 30`
+	pid, err := pm.StartProcessWithOptions(StartOptions{}, cmd, "", "", nil, true, 3, false, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if p := pm.processByPID(pid); p != nil {
+			pm.mu.RLock()
+			restarted := p.RestartCount > 0 && p.Status == StatusRunning
+			pm.mu.RUnlock()
+			if restarted {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := pm.currentOSPid(pid); strconv.Itoa(got) == pid || got <= 0 {
+		t.Fatalf("currentOSPid = %d after a restart, want the new run's PID, not %s", got, pid)
 	}
 }

@@ -24,6 +24,18 @@ func (pm *ProcessManager) processByPID(pid string) *ProcessInfo {
 	return pm.processes[pid]
 }
 
+// currentOSPid is the OS PID of the process's current run, which differs from
+// its API identifier once it has been restarted.
+func (pm *ProcessManager) currentOSPid(pid string) int {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	if p := pm.processes[pid]; p != nil && p.ProcessPid > 0 {
+		return p.ProcessPid
+	}
+	n, _ := strconv.Atoi(pid)
+	return n
+}
+
 // FinishedChannel resolves a PID or name to its PID and the channel closed once
 // that process is over for good. The PID pins the caller to this process even
 // if the name is reused later. Read under the lock because a restart of a
@@ -200,7 +212,10 @@ func (pm *ProcessManager) ExecuteProcessWithOptions(
 	if len(waitForPorts) > 0 {
 		n := network.GetNetwork()
 		ports := make([]int, 0, len(waitForPorts))
-		pidInt, _ := strconv.Atoi(pid)
+		// The OS PID of the current run, not the API identifier: a process
+		// restarted on failure keeps its identifier but runs under a new PID,
+		// and a replayed start may find it already restarted.
+		pidInt := pm.currentOSPid(pid)
 		n.RegisterPortOpenCallback(pidInt, func(pid int, port *network.PortInfo) {
 			// Only count a port as ready once it is a listening socket bound to a
 			// routable interface. A loopback-only bind is reachable via a local
@@ -240,8 +255,9 @@ func (pm *ProcessManager) ExecuteProcessWithOptions(
 				select {
 				case <-ticker.C:
 					allPortsOpen := true
+					current := pm.currentOSPid(pid)
 					for _, port := range waitForPorts {
-						if !network.IsPortReady(pidInt, port) {
+						if !network.IsPortReady(current, port) {
 							allPortsOpen = false
 							break
 						}
