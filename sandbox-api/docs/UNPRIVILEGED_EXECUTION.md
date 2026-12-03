@@ -34,7 +34,8 @@ directive and no `BASETEN_SANDBOX_USER` runs the workload as `app`, from the
 `sandbox-api --user app` is equivalent and opts in by itself — the flag wins
 over the environment and does not need the toggle.
 `BL_SANDBOX_API_ISOLATION=true` also opts in by itself, on a best-effort basis
-(see [API_ISOLATION.md](API_ISOLATION.md)).
+(see [API_ISOLATION.md](API_ISOLATION.md)). Best effort covers only the exported
+`BL_SANDBOX_USER`: a `BASETEN_SANDBOX_USER` that resolves to root refuses to start.
 Use an entrypoint when the image also needs root-only preparation before the
 workload identity applies:
 

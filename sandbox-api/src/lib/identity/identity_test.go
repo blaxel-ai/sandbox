@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/blaxel-ai/sandbox-api/src/lib/isolation"
+	"github.com/sirupsen/logrus"
 )
 
 func currentUser(t *testing.T) *user.User {
@@ -324,6 +325,39 @@ func TestGetIsBestEffortWhenIsolated(t *testing.T) {
 
 		if id := Get(); id != nil {
 			t.Fatalf("Get() with %s=%q = %+v, want nil", EnvUser, value, id)
+		}
+	}
+}
+
+var errExit = errors.New("exit")
+
+func exits(fn func()) (exited bool) {
+	logger := logrus.StandardLogger()
+	previous := logger.ExitFunc
+	logger.ExitFunc = func(int) { panic(errExit) }
+	defer func() {
+		logger.ExitFunc = previous
+		if r := recover(); r != nil {
+			if r != errExit {
+				panic(r)
+			}
+			exited = true
+		}
+	}()
+	fn()
+	return false
+}
+
+func TestGetRefusesRootBasetenUserWhenIsolated(t *testing.T) {
+	for _, value := range []string{"root", "0", "0:0"} {
+		reset(t)
+		t.Setenv(EnvBasetenUser, value)
+		t.Setenv(EnvUser, currentUser(t).Username)
+		t.Setenv(EnvEnabled, "")
+		t.Setenv(isolation.EnvEnabled, "true")
+
+		if !exits(func() { Get() }) {
+			t.Fatalf("Get() with %s=%q and the isolation on = %+v, want a refusal to start", EnvBasetenUser, value, resolved)
 		}
 	}
 }

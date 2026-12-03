@@ -80,6 +80,7 @@ func Get() *Identity {
 				implicit = true
 			}
 			source, spec = lookup(EnvBasetenUser, EnvUser)
+			implicit = implicit && source == EnvUser
 		}
 		if spec == "" {
 			return
