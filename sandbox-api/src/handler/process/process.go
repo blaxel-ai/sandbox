@@ -434,7 +434,7 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 		// Created when missing, like `docker run -w`. A restart does not do
 		// this: a directory gone by then was removed after the process started.
 		if err := prepareWorkingDir(workingDir); err != nil {
-			return "", err
+			return "", noSpaceError(err)
 		}
 		cmd.Dir = workingDir
 	}

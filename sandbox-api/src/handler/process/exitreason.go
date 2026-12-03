@@ -34,14 +34,15 @@ var ErrNoSpace = errors.New("no space left on device: free up disk space in the 
 // minFreeLogBytes is the free space below which a process is not started.
 const minFreeLogBytes = 1 << 20
 
-// diskFull reports whether the filesystem holding dir is out of space or
-// inodes. It is a var so tests can simulate a full disk.
-var diskFull = func(dir string) bool {
+// diskFull reports whether the filesystem holding dir has less than minFree
+// bytes available, or no free inodes. It is a var so tests can simulate a
+// full disk.
+var diskFull = func(dir string, minFree uint64) bool {
 	var st unix.Statfs_t
 	if err := unix.Statfs(dir, &st); err != nil {
 		return false
 	}
-	if uint64(st.Bavail)*uint64(st.Bsize) < minFreeLogBytes {
+	if uint64(st.Bavail)*uint64(st.Bsize) < minFree {
 		return true
 	}
 	// tmpfs without an inode limit reports zero files: no limit to hit.
@@ -50,7 +51,7 @@ var diskFull = func(dir string) bool {
 
 // checkLogSpace refuses a spawn when the process's output has nowhere to go.
 func checkLogSpace() error {
-	if diskFull(ProcessLogDir) {
+	if diskFull(ProcessLogDir, minFreeLogBytes) {
 		return ErrNoSpace
 	}
 	return nil
@@ -97,17 +98,21 @@ func waitStatusOutcome(ws syscall.WaitStatus) (code int, signal string, reason E
 	return ws.ExitStatus(), "", ExitReasonExited
 }
 
-// failedOnFullDisk probes the disk for a run that exited non-zero. Call it
+// failedOnFullDisk probes the disk for a run that exited non-zero. Unlike the
+// start check, which keeps a reserve, it only counts a disk with no block or
+// inode left: a process that merely ran it low did not fail for that. Call it
 // without pm.mu held: it is a filesystem call.
 func failedOnFullDisk(code int, reason ExitReason) bool {
-	return reason == ExitReasonExited && code != 0 && diskFull(ProcessLogDir)
+	return reason == ExitReasonExited && code != 0 && diskFull(ProcessLogDir, 1)
 }
 
 // refineExitReasonLocked adds what the exit status alone cannot tell: that the
 // execution timeout did the kill, or that the process failed on a full disk
 // (diskWasFull, from failedOnFullDisk). Requires pm.mu.
 func refineExitReasonLocked(p *ProcessInfo, diskWasFull bool) {
-	if p.timedOut {
+	// The timer's SIGKILL can land on a run that had already exited but was
+	// not reaped yet: only a death by SIGKILL is the timeout's doing.
+	if p.timedOut && p.Signal == signalName(syscall.SIGKILL) {
 		p.ExitReason = ExitReasonTimeout
 		return
 	}

@@ -16,7 +16,7 @@ import (
 func fakeDiskFull(t *testing.T, full func() bool) {
 	t.Helper()
 	original := diskFull
-	diskFull = func(string) bool { return full() }
+	diskFull = func(string, uint64) bool { return full() }
 	t.Cleanup(func() { diskFull = original })
 }
 
@@ -191,5 +191,46 @@ func TestExitReasonSurvivesStateRoundTrip(t *testing.T) {
 	}
 	if back.ExitCode != 137 || back.Signal != "SIGKILL" || back.ExitReason != ExitReasonSignal {
 		t.Fatalf("state lost exit details: %s", data)
+	}
+}
+
+func TestLowButNotExhaustedDiskStaysExited(t *testing.T) {
+	// 512 KiB left: under the start reserve, but writes still succeed, so a
+	// non-zero exit is the process's own failure, not the disk's.
+	const free = 512 << 10
+	original := diskFull
+	diskFull = func(_ string, minFree uint64) bool { return free < minFree }
+	t.Cleanup(func() { diskFull = original })
+	if checkLogSpace() == nil {
+		t.Fatal("start check should keep its reserve")
+	}
+	if failedOnFullDisk(7, ExitReasonExited) {
+		t.Fatal("exit with free space left reported as disk_full")
+	}
+	diskFull = func(string, uint64) bool { return true }
+	if !failedOnFullDisk(7, ExitReasonExited) {
+		t.Fatal("exit on an exhausted disk not reported as disk_full")
+	}
+}
+
+func TestWorkingDirENOSPCMapsToNoSpace(t *testing.T) {
+	err := workingDirError("/home/user/new-job", &os.PathError{Op: "mkdir", Path: "/home/user/new-job", Err: syscall.ENOSPC})
+	if !errors.Is(noSpaceError(err), ErrNoSpace) {
+		t.Fatalf("working dir ENOSPC not mapped: %v", err)
+	}
+}
+
+func TestTimerKillOfExitedRunIsNotTimeout(t *testing.T) {
+	// The timer signalled a run that had already exited 0 and was waiting to
+	// be reaped: the observed exit wins.
+	p := &ProcessInfo{timedOut: true, ExitCode: 0, ExitReason: ExitReasonExited}
+	refineExitReasonLocked(p, false)
+	if p.ExitReason != ExitReasonExited {
+		t.Fatalf("natural exit reported as %q", p.ExitReason)
+	}
+	p = &ProcessInfo{timedOut: true, ExitCode: 137, Signal: "SIGKILL", ExitReason: ExitReasonSignal}
+	refineExitReasonLocked(p, false)
+	if p.ExitReason != ExitReasonTimeout {
+		t.Fatalf("timeout kill reported as %q", p.ExitReason)
 	}
 }
