@@ -153,10 +153,15 @@ func (s *store) markSeeded() error {
 }
 
 func (s *store) seedEntry(actionID string, e entry, at time.Time) error {
-	if err := s.writeEntry(actionID, e); err != nil {
+	tmp, err := s.entryTemp(e)
+	if err != nil {
 		return err
 	}
-	return os.Chtimes(s.entryPath(actionID), at, at)
+	defer os.Remove(tmp)
+	if err := os.Chtimes(tmp, at, at); err != nil {
+		return err
+	}
+	return os.Link(tmp, s.entryPath(actionID))
 }
 
 func (s *store) recentEntries(since time.Time, skip map[string]bool) []journalRecord {
@@ -239,9 +244,21 @@ func (s *store) commitObject(tmp string, outputID string, size int64) (string, e
 }
 
 func (s *store) writeEntry(actionID string, e entry) error {
-	f, err := s.createTemp()
+	tmp, err := s.entryTemp(e)
 	if err != nil {
 		return err
+	}
+	if err := os.Rename(tmp, s.entryPath(actionID)); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (s *store) entryTemp(e entry) (string, error) {
+	f, err := s.createTemp()
+	if err != nil {
+		return "", err
 	}
 	_, err = f.WriteString(e.String())
 	if closeErr := f.Close(); err == nil {
@@ -250,13 +267,11 @@ func (s *store) writeEntry(actionID string, e entry) error {
 	if err == nil {
 		err = os.Chmod(f.Name(), objectMode)
 	}
-	if err == nil {
-		err = os.Rename(f.Name(), s.entryPath(actionID))
-	}
 	if err != nil {
 		os.Remove(f.Name())
+		return "", err
 	}
-	return err
+	return f.Name(), nil
 }
 
 func (s *store) appendJournal(record journalRecord) error {
