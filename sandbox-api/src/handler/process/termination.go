@@ -86,6 +86,7 @@ func (pm *ProcessManager) signalProcessLocked(identifier string, signal syscall.
 	// Publish its terminal outcome and prevent the delayed spawn.
 	if p.runExited && p.CompletedAt != nil {
 		p.Status = status
+		restoreExitDetailsLocked(p)
 	}
 	return nil
 }
@@ -122,6 +123,7 @@ func (pm *ProcessManager) waitForRun(p *ProcessInfo, cmd *exec.Cmd, callback fun
 	restart := shouldRestart(p)
 	if restart {
 		p.Status = StatusRunning
+		holdExitDetailsLocked(p)
 	}
 	if p.stopTimeout != nil {
 		p.stopTimeoutOnce.Do(func() { close(p.stopTimeout) })

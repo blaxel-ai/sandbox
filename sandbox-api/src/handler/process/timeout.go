@@ -43,8 +43,11 @@ func (pm *ProcessManager) startExecutionTimeoutLocked(p *ProcessInfo) {
 		}
 		// A kill already asked for by a client stays a kill, not a timeout.
 		alreadyKilled := p.terminationRequested == StatusKilled
+		// A process already gone (ESRCH, which the signal path tolerates) was
+		// not ended by the timeout.
+		alive := p.ProcessPid > 0 && syscall.Kill(p.ProcessPid, 0) == nil
 		err := pm.signalProcessLocked(p.PID, syscall.SIGKILL, StatusKilled)
-		if err == nil && !alreadyKilled {
+		if err == nil && !alreadyKilled && alive {
 			p.timedOut = true
 		}
 		pid, name := p.PID, p.Name

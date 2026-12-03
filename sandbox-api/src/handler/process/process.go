@@ -115,6 +115,10 @@ type ProcessInfo struct {
 	ExitReason  ExitReason              `json:"exitReason,omitempty"` // Why the last run ended; empty while it runs
 
 	timedOut bool // Protected by ProcessManager.mu; the execution timeout killed this run.
+	// The ended run's signal and reason, held back while a restart is pending
+	// so the process does not look terminal. Protected by ProcessManager.mu.
+	pendingSignal     string
+	pendingExitReason ExitReason
 
 	terminationRequested constants.ProcessStatus // Protected by ProcessManager.mu.
 	runExited            bool                    // Wait has returned; no live OS process may be signalled.
@@ -246,6 +250,7 @@ func RestartsSuspended() bool {
 // already closed by the restart path, so it is not touched here.
 func (pm *ProcessManager) leaveStopped(proc *ProcessInfo, callback func(*ProcessInfo)) {
 	pm.mu.Lock()
+	restoreExitDetailsLocked(proc)
 	if proc.terminationRequested != "" {
 		proc.Status = proc.terminationRequested
 	} else {
@@ -1027,6 +1032,8 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	oldProcess.Signal = ""
 	oldProcess.ExitReason = ""
 	oldProcess.timedOut = false
+	oldProcess.pendingSignal = ""
+	oldProcess.pendingExitReason = ""
 	oldProcess.stopTimeout = make(chan struct{})
 	oldProcess.stopTimeoutOnce = sync.Once{}
 	pm.mu.Unlock()

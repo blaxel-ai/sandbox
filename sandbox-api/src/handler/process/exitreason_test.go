@@ -234,3 +234,38 @@ func TestTimerKillOfExitedRunIsNotTimeout(t *testing.T) {
 		t.Fatalf("timeout kill reported as %q", p.ExitReason)
 	}
 }
+
+func TestRestartBackoffHidesThePreviousExitReason(t *testing.T) {
+	fakeDiskFull(t, func() bool { return false })
+	pm := newStdinTestManager(t)
+	pid, err := pm.StartProcess("exit 7", "", nil, true, 3, false, 0, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "restart delay", func() bool {
+		pm.mu.RLock()
+		defer pm.mu.RUnlock()
+		p := pm.processes[pid]
+		return p.runExited && p.CompletedAt != nil
+	})
+	state, _ := pm.GetProcessSnapshot(pid)
+	if state.Status != StatusRunning || state.ExitReason != "" || state.Signal != "" {
+		t.Fatalf("backoff looks terminal: status=%s reason=%q signal=%q", state.Status, state.ExitReason, state.Signal)
+	}
+	// Stopping in the backoff publishes the run that ended.
+	if err := pm.StopProcess(pid); err != nil {
+		t.Fatal(err)
+	}
+	state = waitFinished(t, pm, pid)
+	if state.Status != StatusStopped || state.ExitCode != 7 || state.ExitReason != ExitReasonExited {
+		t.Fatalf("wrong outcome: status=%s exit=%d reason=%q", state.Status, state.ExitCode, state.ExitReason)
+	}
+}
+
+func TestUnreapableAdoptedTimeoutReportsSIGKILL(t *testing.T) {
+	p := &ProcessInfo{timedOut: true, ExitCode: 0, ExitReason: ExitReasonUnknown}
+	refineExitReasonLocked(p, false)
+	if p.ExitCode != 137 || p.Signal != "SIGKILL" || p.ExitReason != ExitReasonTimeout {
+		t.Fatalf("got exit=%d signal=%q reason=%q", p.ExitCode, p.Signal, p.ExitReason)
+	}
+}

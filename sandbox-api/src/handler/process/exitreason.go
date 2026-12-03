@@ -110,13 +110,38 @@ func failedOnFullDisk(code int, reason ExitReason) bool {
 // execution timeout did the kill, or that the process failed on a full disk
 // (diskWasFull, from failedOnFullDisk). Requires pm.mu.
 func refineExitReasonLocked(p *ProcessInfo, diskWasFull bool) {
-	// The timer's SIGKILL can land on a run that had already exited but was
-	// not reaped yet: only a death by SIGKILL is the timeout's doing.
-	if p.timedOut && p.Signal == signalName(syscall.SIGKILL) {
-		p.ExitReason = ExitReasonTimeout
-		return
+	if p.timedOut {
+		switch {
+		case p.Signal == signalName(syscall.SIGKILL):
+			// The timer's SIGKILL can land on a run that had already exited
+			// but was not reaped yet: only a death by SIGKILL is its doing.
+			p.ExitReason = ExitReasonTimeout
+			return
+		case p.ExitReason == ExitReasonUnknown:
+			// An adopted process that is no longer our child cannot be
+			// reaped, but the timer killed it while it was alive.
+			p.ExitCode, p.Signal, p.ExitReason = 128+int(syscall.SIGKILL), signalName(syscall.SIGKILL), ExitReasonTimeout
+			return
+		}
 	}
 	if diskWasFull && p.ExitReason == ExitReasonExited && p.ExitCode != 0 {
 		p.ExitReason = ExitReasonDiskFull
 	}
+}
+
+// holdExitDetailsLocked hides the ended run's signal and reason while a
+// restart is pending, so a poll in the backoff does not look terminal.
+// Requires pm.mu.
+func holdExitDetailsLocked(p *ProcessInfo) {
+	p.pendingSignal, p.pendingExitReason = p.Signal, p.ExitReason
+	p.Signal, p.ExitReason = "", ""
+}
+
+// restoreExitDetailsLocked publishes what holdExitDetailsLocked hid, once the
+// restart is abandoned. Requires pm.mu.
+func restoreExitDetailsLocked(p *ProcessInfo) {
+	if p.ExitReason == "" && p.pendingExitReason != "" {
+		p.Signal, p.ExitReason = p.pendingSignal, p.pendingExitReason
+	}
+	p.pendingSignal, p.pendingExitReason = "", ""
 }
