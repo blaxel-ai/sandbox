@@ -31,8 +31,15 @@ func (pm *ProcessManager) lookupProcessLocked(identifier string) *ProcessInfo {
 
 func (pm *ProcessManager) signalProcess(identifier string, signal syscall.Signal, status constants.ProcessStatus) error {
 	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	return pm.signalProcessLocked(identifier, signal, status)
+	p := pm.lookupProcessLocked(identifier)
+	err := pm.signalProcessLocked(identifier, signal, status)
+	pm.mu.Unlock()
+	if err == nil {
+		// The requested status: a sandbox-api restarted before the exit must
+		// still report it stopped or killed, not failed.
+		pm.persistProcess(p)
+	}
+	return err
 }
 
 // StopProcessGroup is StopProcess, and also sends SIGTERM to the rest of the
@@ -40,15 +47,17 @@ func (pm *ProcessManager) signalProcess(identifier string, signal syscall.Signal
 // backoff), since StopProcess no longer signals anything then.
 func (pm *ProcessManager) StopProcessGroup(identifier string) error {
 	pm.mu.Lock()
-	defer pm.mu.Unlock()
 	p := pm.lookupProcessLocked(identifier)
 	leaderExited := p != nil && p.Status == StatusRunning && p.runExited
 	if err := pm.signalProcessLocked(identifier, syscall.SIGTERM, StatusStopped); err != nil {
+		pm.mu.Unlock()
 		return err
 	}
 	if leaderExited && p.ProcessPid > 0 && lifecycle.GroupAlive(p.ProcessPid) {
 		_ = syscall.Kill(-p.ProcessPid, syscall.SIGTERM)
 	}
+	pm.mu.Unlock()
+	pm.persistProcess(p)
 	return nil
 }
 
@@ -189,6 +198,10 @@ func (pm *ProcessManager) finishProcess(p *ProcessInfo, callback func(*ProcessIn
 	p.logLock.Lock()
 	p.logWriters = nil
 	p.logLock.Unlock()
+	// Final, and written before Finished closes, so whoever waits on it can
+	// rely on it: a sandbox-api restart must find the process over, not adopt
+	// or re-notify it.
+	pm.persistProcess(p)
 	p.markFinished()
 	deliver()
 	if callback != nil {

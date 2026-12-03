@@ -64,6 +64,11 @@ type ProcessState struct {
 	EffectiveWorkingDir string `json:"effectiveWorkingDir,omitempty"`
 
 	TerminationRequested constants.ProcessStatus `json:"terminationRequested,omitempty"`
+
+	// IdempotencyKey is the key the process was started with, kept with the
+	// record so a retry after a sandbox-api restart still finds it.
+	IdempotencyKey         string `json:"idempotencyKey,omitempty"`
+	IdempotencyFingerprint string `json:"idempotencyFingerprint,omitempty"`
 }
 
 // ManagerState represents the full state of the process manager
@@ -95,59 +100,7 @@ func (pm *ProcessManager) SaveState() error {
 	logrus.WithField("totalInMemory", len(pm.processes)).Info("SaveState: starting to save processes")
 
 	for pid, proc := range pm.processes {
-		// Safely read logs under lock
-		proc.logLock.RLock()
-		var logs, stdout, stderr string
-		var logsBytes, stdoutBytes, stderrBytes int
-		if proc.logs != nil {
-			logs = proc.logs.tail()
-			logsBytes = proc.logs.Len()
-		}
-		if proc.stdout != nil {
-			stdout = proc.stdout.tail()
-			stdoutBytes = proc.stdout.Len()
-		}
-		if proc.stderr != nil {
-			stderr = proc.stderr.tail()
-			stderrBytes = proc.stderr.Len()
-		}
-		incomplete := proc.logIncomplete
-		proc.logLock.RUnlock()
-
-		state.Processes[pid] = ProcessState{
-			TerminationRequested: proc.terminationRequested,
-			EffectiveWorkingDir:  proc.EffectiveWorkingDir,
-
-			PID:              proc.PID,
-			Name:             proc.Name,
-			Command:          proc.Command,
-			ProcessPid:       proc.ProcessPid,
-			StartedAt:        proc.StartedAt,
-			CompletedAt:      proc.CompletedAt,
-			ExitCode:         proc.ExitCode,
-			Status:           proc.Status,
-			WorkingDir:       proc.WorkingDir,
-			LogFile:          proc.LogFile,
-			LogFormat:        proc.LogFormat,
-			LogIncomplete:    incomplete,
-			StdoutFile:       proc.StdoutFile,
-			StderrFile:       proc.StderrFile,
-			Logs:             logs,
-			Stdout:           stdout,
-			Stderr:           stderr,
-			StdoutBytes:      stdoutBytes,
-			StderrBytes:      stderrBytes,
-			LogsBytes:        logsBytes,
-			RestartOnFailure: proc.RestartOnFailure,
-			Stdin:            proc.Stdin,
-			MaxRestarts:      proc.MaxRestarts,
-			RestartCount:     proc.RestartCount,
-			Env:              proc.Env,
-			KeepAlive:        proc.KeepAlive,
-			Timeout:          proc.Timeout,
-			CallbackURL:      proc.Callback.URL,
-			CallbackSecret:   proc.Callback.Secret,
-		}
+		state.Processes[pid] = processStateLocked(proc, true)
 
 		logrus.WithFields(logrus.Fields{
 			"pid":         proc.PID,
@@ -200,36 +153,122 @@ func (pm *ProcessManager) SaveState() error {
 	return nil
 }
 
+// processStateLocked is the serializable state of proc; pm.mu must be held.
+// The log tails are only needed by processes that predate structured logs, whose
+// offsets are restored from them; withTails false leaves them out.
+func processStateLocked(proc *ProcessInfo, withTails bool) ProcessState {
+	// Safely read logs under lock
+	proc.logLock.RLock()
+	var logs, stdout, stderr string
+	var logsBytes, stdoutBytes, stderrBytes int
+	if proc.logs != nil {
+		logs = proc.logs.tail()
+		logsBytes = proc.logs.Len()
+	}
+	if proc.stdout != nil {
+		stdout = proc.stdout.tail()
+		stdoutBytes = proc.stdout.Len()
+	}
+	if proc.stderr != nil {
+		stderr = proc.stderr.tail()
+		stderrBytes = proc.stderr.Len()
+	}
+	incomplete := proc.logIncomplete
+	proc.logLock.RUnlock()
+
+	st := ProcessState{
+		TerminationRequested: proc.terminationRequested,
+		EffectiveWorkingDir:  proc.EffectiveWorkingDir,
+
+		PID:              proc.PID,
+		Name:             proc.Name,
+		Command:          proc.Command,
+		ProcessPid:       proc.ProcessPid,
+		StartedAt:        proc.StartedAt,
+		CompletedAt:      proc.CompletedAt,
+		ExitCode:         proc.ExitCode,
+		Status:           proc.Status,
+		WorkingDir:       proc.WorkingDir,
+		LogFile:          proc.LogFile,
+		LogFormat:        proc.LogFormat,
+		LogIncomplete:    incomplete,
+		StdoutFile:       proc.StdoutFile,
+		StderrFile:       proc.StderrFile,
+		Logs:             logs,
+		Stdout:           stdout,
+		Stderr:           stderr,
+		StdoutBytes:      stdoutBytes,
+		StderrBytes:      stderrBytes,
+		LogsBytes:        logsBytes,
+		RestartOnFailure: proc.RestartOnFailure,
+		Stdin:            proc.Stdin,
+		MaxRestarts:      proc.MaxRestarts,
+		RestartCount:     proc.RestartCount,
+		Env:              proc.Env,
+		KeepAlive:        proc.KeepAlive,
+		Timeout:          proc.Timeout,
+		CallbackURL:      proc.Callback.URL,
+		CallbackSecret:   proc.Callback.Secret,
+
+		IdempotencyKey:         proc.IdempotencyKey,
+		IdempotencyFingerprint: proc.idempotencyFingerprint,
+	}
+
+	if !withTails && st.LogFormat == structuredLogFormat {
+		st.Logs, st.Stdout, st.Stderr = "", "", ""
+	}
+	return st
+}
+
 // LoadState loads process state from disk and recovers running processes
 func (pm *ProcessManager) LoadState() error {
 	stateFile := GetStateFilePath()
 
 	logrus.WithField("path", stateFile).Info("LoadState: attempting to load state file")
 
+	// The state file is a full snapshot, written on upgrade and around an
+	// archive; the per-process records are written on every start and exit.
+	// Either may be missing, and for a process both know the newer one wins.
+	var state ManagerState
+	var snapshotErr error
 	data, err := os.ReadFile(stateFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			logrus.WithField("path", stateFile).Warn("LoadState: No process state file found, starting fresh")
-			return nil
+	switch {
+	case os.IsNotExist(err):
+		logrus.WithField("path", stateFile).Info("LoadState: no process state file")
+	case err != nil:
+		snapshotErr = fmt.Errorf("failed to read state file: %w", err)
+	default:
+		logrus.WithFields(logrus.Fields{
+			"path":     stateFile,
+			"fileSize": len(data),
+		}).Info("LoadState: state file read successfully")
+		if err := json.Unmarshal(data, &state); err != nil {
+			snapshotErr = fmt.Errorf("failed to unmarshal state: %w", err)
+			state = ManagerState{}
 		}
-		return fmt.Errorf("failed to read state file: %w", err)
+	}
+	if state.Processes == nil {
+		state.Processes = make(map[string]ProcessState)
 	}
 
-	logrus.WithFields(logrus.Fields{
-		"path":     stateFile,
-		"fileSize": len(data),
-	}).Info("LoadState: state file read successfully")
-
-	var state ManagerState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("failed to unmarshal state: %w", err)
+	records, pending := pm.readRecords()
+	for pid, rec := range records {
+		if _, ok := state.Processes[pid]; !ok || !rec.UpdatedAt.Before(state.SavedAt) {
+			state.Processes[pid] = rec.ProcessState
+		}
 	}
 
 	logrus.WithFields(logrus.Fields{
 		"version":      state.Version,
 		"savedAt":      state.SavedAt,
+		"records":      len(records),
 		"processCount": len(state.Processes),
-	}).Info("LoadState: state file parsed")
+	}).Info("LoadState: process state parsed")
+
+	// Rewrite every record from the rebuilt table: processes found dead are
+	// now final, and ones only the snapshot knew get a record of their own.
+	// Deferred before the unlock below, so it runs after it.
+	defer pm.persistAll()
 
 	// A process found dead is notified now; save its terminal state, or the
 	// next API restart finds it "running" again and notifies a second time.
@@ -270,8 +309,9 @@ func (pm *ProcessManager) LoadState() error {
 
 		// Create ProcessInfo from saved state
 		proc := &ProcessInfo{
-			terminationRequested: procState.TerminationRequested,
-			EffectiveWorkingDir:  procState.EffectiveWorkingDir,
+			terminationRequested:   procState.TerminationRequested,
+			EffectiveWorkingDir:    procState.EffectiveWorkingDir,
+			idempotencyFingerprint: procState.IdempotencyFingerprint,
 
 			PID:              procState.PID,
 			Name:             procState.Name,
@@ -295,6 +335,7 @@ func (pm *ProcessManager) LoadState() error {
 			KeepAlive:        procState.KeepAlive,
 			Timeout:          procState.Timeout,
 			Callback:         ExitCallback{URL: procState.CallbackURL, Secret: procState.CallbackSecret},
+			IdempotencyKey:   procState.IdempotencyKey,
 			Done:             make(chan struct{}),
 			TailDone:         make(chan struct{}),
 			Finished:         make(chan struct{}),
@@ -440,6 +481,8 @@ func (pm *ProcessManager) LoadState() error {
 		pm.processes[pid] = proc
 	}
 
+	pm.indexIdempotencyKeysLocked(pending)
+
 	logrus.WithFields(logrus.Fields{
 		"totalProcesses":    len(state.Processes),
 		"recoveredRunning":  recoveredCount,
@@ -447,7 +490,7 @@ func (pm *ProcessManager) LoadState() error {
 		"alreadyCompleted":  len(state.Processes) - recoveredCount - deadCount,
 	}).Info("Process state loaded from disk")
 
-	return nil
+	return snapshotErr
 }
 
 // Drain output written while the API was offline before publishing completion.

@@ -105,6 +105,27 @@ func (pm *ProcessManager) ExecuteProcessWithCallback(
 	stdin bool,
 	waitTimeout ...int,
 ) (*ProcessInfo, error) {
+	return pm.ExecuteProcessWithOptions(StartOptions{Callback: cb}, command, workingDir, name, env, waitForCompletion, timeout, waitForPorts, restartOnFailure, maxRestarts, keepAlive, stdin, waitTimeout...)
+}
+
+// ExecuteProcessWithOptions is ExecuteProcess with StartOptions. A start
+// replayed from its idempotency key waits as the original would have: for the
+// ports, and for completion when asked.
+func (pm *ProcessManager) ExecuteProcessWithOptions(
+	opts StartOptions,
+	command string,
+	workingDir string,
+	name string,
+	env map[string]string,
+	waitForCompletion bool,
+	timeout int,
+	waitForPorts []int,
+	restartOnFailure bool,
+	maxRestarts int,
+	keepAlive bool,
+	stdin bool,
+	waitTimeout ...int,
+) (*ProcessInfo, error) {
 	portCh := make(chan int)
 	completionCh := make(chan string, 1)
 
@@ -148,15 +169,31 @@ func (pm *ProcessManager) ExecuteProcessWithCallback(
 		}
 	}
 
-	// Start the process
-	var pid string
-	var err error
-	if name == "" {
-		name = GenerateRandomName(8)
-	}
-	pid, err = pm.StartProcessWithCallback(command, workingDir, name, env, restartOnFailure, maxRestarts, keepAlive, timeout, stdin, cb, callback)
+	// Start the process. The name is drawn there when empty, after the
+	// idempotency fingerprint has taken the name as requested.
+	callerReplayed, replayed := opts.Replayed, false
+	opts.Replayed = &replayed
+	pid, err := pm.StartProcessWithOptions(opts, command, workingDir, name, env, restartOnFailure, maxRestarts, keepAlive, timeout, stdin, callback)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start process: %w", err)
+	}
+	if replayed {
+		if callerReplayed != nil {
+			*callerReplayed = true
+		}
+		if waitForCompletion {
+			// The callback above belongs to this call and the earlier start
+			// has its own, so completion is read from the process itself.
+			if _, finished, ok := pm.FinishedChannel(pid); ok {
+				go func() {
+					select {
+					case <-finished:
+						completionCh <- pid
+					case <-ctx.Done():
+					}
+				}()
+			}
+		}
 	}
 
 	// Set up port monitoring if requested

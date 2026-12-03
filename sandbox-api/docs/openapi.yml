@@ -1448,6 +1448,18 @@ paths:
         Streaming: with `Accept: application/x-ndjson` (or `Accept: text/event-stream`, kept for compatibility) the response is NDJSON (`Content-Type: application/x-ndjson`), not SSE: one JSON object per line, `{"type": "...", "data": "..."}`.
 
         `type` is `stdout` or `stderr` (`data` is a raw output chunk, sent as soon as the process writes it, newlines included; if the process finished before any chunk was streamed, its output is sent instead as one event per line, without the newline), `keepalive` (every 5 seconds, no data), `error` (`data` is the message, ends the stream) or `result` (last event, `data` is the ProcessResponse as a JSON string).
+
+
+        Idempotency: send an `Idempotency-Key` header (or the `idempotencyKey` field) to make a retry safe, for example after a gateway error that does not say whether the request reached the sandbox. A request whose key was already used returns the process the first request started, with 200 and the header `Idempotent-Replayed: true` (JSON responses only), and runs nothing. Reusing a key with a different command, workingDir or name returns 409, as does a key whose first request was cut short by a sandbox-api restart while starting its process.
+
+
+        A name is checked atomically with the start: of two requests with the same name, only one starts while the other gets 400. The process table is saved on every start and exit, so processes stay listed across a sandbox-api restart.
+      parameters:
+        - description: Idempotency key, up to 255 printable ASCII characters. See the idempotencyKey field.
+          in: header
+          name: Idempotency-Key
+          schema:
+            type: string
       requestBody:
         content:
           application/json:
@@ -1468,6 +1480,15 @@ paths:
                 description: Newline-delimited JSON event objects. Each record has type (stdout, stderr, result, error, or keepalive) and optional string data. Result data is a JSON-encoded ProcessResponse; output data preserves raw chunks.
         "400":
           description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Idempotency key already used with a different request, or its first request was interrupted by a sandbox-api restart
           content:
             application/json:
               schema:
@@ -2711,6 +2732,10 @@ components:
           example:
             "{\"PORT\"": ' "3000"}'
           type: object
+        idempotencyKey:
+          description: "Makes a retried request safe: a request with a key already used returns the process the first one started (200), waiting for it as the request asks, instead of running the command again. Same as the Idempotency-Key header, which wins when both are set and must then be equal. Up to 255 printable ASCII characters; kept as long as the process record, across sandbox-api restarts. Reusing a key with a different command, workingDir or name returns 409."
+          example: 3f1c9a52-7d1e-4c55-9b0e-2d8c8f6a1e40
+          type: string
         keepAlive:
           description: Disable scale-to-zero while process runs. Default timeout is 600s (10 minutes). Set timeout to 0 for infinite.
           example: false

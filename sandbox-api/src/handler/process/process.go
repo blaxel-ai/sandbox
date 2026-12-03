@@ -88,6 +88,18 @@ type ProcessManager struct {
 	processes map[string]*ProcessInfo
 	mu        sync.RWMutex
 
+	// keys maps an idempotency key to the start it was first used for, and
+	// startingNames counts the starts that reserved a name and are still
+	// spawning. Both are protected by mu.
+	keys          map[string]*keyEntry
+	startingNames map[string]int
+
+	// persist writes a record per process on every start and exit, so a
+	// restarted sandbox-api gets its table back. Only the manager the API
+	// serves sets it; tests opt in.
+	persist  bool
+	recordMu sync.Mutex
+
 	// logShare is the per-file log cap the last sweep computed, plus one, so
 	// zero means no sweep has run yet. Tailers read it instead of each stat-ing
 	// every process' log files.
@@ -112,9 +124,10 @@ type ProcessInfo struct {
 	ExitCode    int                     `json:"exitCode"`
 	Status      constants.ProcessStatus `json:"status"`
 
-	terminationRequested constants.ProcessStatus // Protected by ProcessManager.mu.
-	runExited            bool                    // Wait has returned; no live OS process may be signalled.
-	skipExitWebhook      bool                    // Protected by ProcessManager.mu; an archive stops it to relaunch it elsewhere.
+	terminationRequested   constants.ProcessStatus // Protected by ProcessManager.mu.
+	runExited              bool                    // Wait has returned; no live OS process may be signalled.
+	skipExitWebhook        bool                    // Protected by ProcessManager.mu; an archive stops it to relaunch it elsewhere.
+	idempotencyFingerprint string                  // Request the key was first used with; immutable
 
 	WorkingDir string `json:"workingDir"`
 
@@ -129,6 +142,7 @@ type ProcessInfo struct {
 	RestartCount     int               `json:"restartCount"`
 	KeepAlive        bool              `json:"keepAlive"`
 	Stdin            bool              `json:"stdin"` // Whether the process was started with a writable stdin pipe
+	IdempotencyKey   string            `json:"-"`     // Key the process was started with; immutable
 	Timeout          int               `json:"-"`     // Internal: execution timeout in seconds; zero means unlimited
 	Callback         ExitCallback      `json:"-"`     // Where and how this process's exit webhook is sent; zero means none
 	LogFormat        string            `json:"-"`     // Combined log encoding; immutable
@@ -377,7 +391,9 @@ func ensureLogDir() error {
 // NewProcessManager creates a new process manager
 func NewProcessManager() *ProcessManager {
 	return &ProcessManager{
-		processes: make(map[string]*ProcessInfo),
+		processes:     make(map[string]*ProcessInfo),
+		keys:          make(map[string]*keyEntry),
+		startingNames: make(map[string]int),
 	}
 }
 
@@ -391,6 +407,7 @@ var (
 func GetProcessManager() *ProcessManager {
 	processManagerOnce.Do(func() {
 		processManager = NewProcessManager()
+		processManager.persist = true
 		go processManager.sweepLogFiles()
 	})
 	return processManager
@@ -420,6 +437,42 @@ func (pm *ProcessManager) StartProcessWithName(command string, workingDir string
 // StartProcessWithCallback takes the callback before the process exists, so
 // an exit cannot race the URL being set.
 func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir string, name string, env map[string]string, restartOnFailure bool, maxRestarts int, keepAlive bool, timeout int, stdin bool, cb ExitCallback, callback func(process *ProcessInfo)) (string, error) {
+	return pm.StartProcessWithOptions(StartOptions{Callback: cb}, command, workingDir, name, env, restartOnFailure, maxRestarts, keepAlive, timeout, stdin, callback)
+}
+
+// StartProcessWithOptions starts a process. An empty name gets a random one.
+// With an idempotency key already used for the same request, nothing is
+// started: the earlier start's PID is returned and opts.Replayed set.
+func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command string, workingDir string, name string, env map[string]string, restartOnFailure bool, maxRestarts int, keepAlive bool, timeout int, stdin bool, callback func(process *ProcessInfo)) (pid string, err error) {
+	if opts.Replayed != nil {
+		*opts.Replayed = false
+	}
+	if err := ValidateIdempotencyKey(opts.IdempotencyKey); err != nil {
+		return "", err
+	}
+	// The fingerprint takes the name as requested: a retry of a start that
+	// left it to us must match, though the first one drew a random name.
+	fingerprint := idempotencyFingerprint(command, workingDir, name)
+	if name == "" {
+		name = GenerateRandomName(8)
+	}
+	existing, reservation, err := pm.reserveStart(opts, name, fingerprint)
+	if err != nil {
+		return "", err
+	}
+	if existing != nil {
+		if opts.Replayed != nil {
+			*opts.Replayed = true
+		}
+		return existing.PID, nil
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			pm.abortStart(reservation)
+		}
+	}()
+
 	cmd, releaseScript, err := shellCommand(command)
 	if err != nil {
 		return "", err
@@ -488,7 +541,8 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 		KeepAlive:        keepAlive,
 		Stdin:            stdin,
 		Timeout:          timeout,
-		Callback:         cb,
+		Callback:         opts.Callback,
+		IdempotencyKey:   opts.IdempotencyKey,
 		LogFile:          combinedPath,
 		LogFormat:        structuredLogFormat,
 		StdoutFile:       stdoutPath,
@@ -519,6 +573,17 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 	// Capture inherited cwd once per run without setting cmd.Dir: an unprivileged
 	// child may inherit a directory it cannot chdir into.
 	process.EffectiveWorkingDir = effectiveWorkingDir(workingDir)
+	if opts.IdempotencyKey != "" {
+		process.idempotencyFingerprint = fingerprint
+		// Durable before the spawn: a sandbox-api that dies between the spawn
+		// and the record below must not let a retry run the command again.
+		reservation.pendingFile = pm.writePending(instanceID.String(), pendingRecord{
+			IdempotencyKey:         opts.IdempotencyKey,
+			IdempotencyFingerprint: fingerprint,
+			Name:                   name,
+			ReservedAt:             time.Now(),
+		})
+	}
 	// Start the process
 	if err := cmd.Start(); err != nil {
 		return "", err
@@ -550,10 +615,17 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 		}
 	}
 
-	// Store process in memory
+	// Store process in memory. The key and name reservations are released in
+	// the same section, so no lookup sees neither the reservation nor the process.
 	pm.mu.Lock()
 	pm.processes[process.PID] = process
+	pm.commitStartLocked(reservation, process)
 	pm.mu.Unlock()
+	committed = true
+	pm.persistProcess(process)
+	if reservation != nil {
+		removePending(reservation.pendingFile)
+	}
 
 	// Start file tailer for real-time log streaming
 	go pm.tailLogFiles(process)
@@ -1026,6 +1098,8 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	pm.startExecutionTimeout(oldProcess)
 
 	go pm.waitForRun(oldProcess, cmd, callback)
+	// The new OS PID: a sandbox-api restart adopts the process by it.
+	pm.persistProcess(oldProcess)
 
 	return oldProcess.PID, nil
 }
