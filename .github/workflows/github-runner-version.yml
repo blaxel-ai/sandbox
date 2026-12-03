@@ -1,0 +1,68 @@
+name: GitHub runner version
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: github-runner-version
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - name: Open a pull request for a newer runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dockerfile=hub/github-runner/Dockerfile
+          current=$(sed -n 's/^ARG RUNNER_VERSION=//p' "$dockerfile")
+          latest=$(gh release view --repo actions/runner --json tagName --jq .tagName)
+          latest=${latest#v}
+          if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected actions/runner release tag: $latest"
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n1)" = "$current" ]; then
+            echo "Runner $current is the latest release"
+            exit 0
+          fi
+          branch="github-runner/v$latest"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "A pull request for $branch is already open"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "::error::$branch exists without an open pull request: delete it so this workflow can rebuild it from a verified download"
+            exit 1
+          fi
+          asset="actions-runner-linux-x64-$latest.tar.gz"
+          published=$(gh release view "v$latest" --repo actions/runner --json body --jq .body |
+            sed -n 's/.*<!-- BEGIN SHA linux-x64 -->\([0-9a-f]\{64\}\)<!-- END SHA linux-x64 -->.*/\1/p')
+          gh release download "v$latest" --repo actions/runner --pattern "$asset" --dir "$RUNNER_TEMP"
+          sum=$(sha256sum "$RUNNER_TEMP/$asset" | cut -d' ' -f1)
+          if [ -z "$published" ] || [ "$sum" != "$published" ]; then
+            echo "::error::$asset has SHA-256 $sum, but the v$latest release notes publish '$published'"
+            exit 1
+          fi
+          sed -i "s/^ARG RUNNER_VERSION=.*/ARG RUNNER_VERSION=$latest/; s/^ARG RUNNER_SHA256=.*/ARG RUNNER_SHA256=$sum/" "$dockerfile"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Update the GitHub Actions runner to $latest"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Update the GitHub Actions runner to $latest" \
+            --body "Updates the runner in the github-runner sandbox image from $current to $latest (https://github.com/actions/runner/releases/tag/v$latest). The download matches the SHA-256 in the release notes."

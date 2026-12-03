@@ -40,6 +40,7 @@ EOF
     ip6tables -t nat -A POSTROUTING -s 2001:db8:1::/64 ! -o docker0 -j MASQUERADE 2>/dev/null || true
 
   while true; do
+    rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
     dockerd >>/var/log/dockerd.log 2>&1
     echo "dockerd exited with $?, restarting" >>/var/log/dockerd.log
     sleep 2
@@ -47,5 +48,6 @@ EOF
 }
 
 start_docker &
+echo "$!" >/var/run/dockerd-loop.pid
 
 exec /usr/local/bin/sandbox-api

@@ -16,6 +16,13 @@ parent_of() {
   awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
 }
 
+started_by() {
+  found=$(cat "$1" 2>/dev/null) || return 1
+  [ -n "$found" ] && [ "$(parent_of "$found")" = "$2" ] &&
+    [ "$(readlink "/proc/$found/exe" 2>/dev/null)" = "$(readlink -f "$(command -v "$3")" 2>/dev/null)" ] &&
+    echo "$found"
+}
+
 kept_processes() {
   keep=" 1 "
   pid=$$
@@ -23,16 +30,15 @@ kept_processes() {
     keep="$keep$pid "
     pid=$(parent_of "$pid")
   done
-  if daemon=$(cat /var/run/docker.pid 2>/dev/null) && [ -n "$daemon" ]; then
-    keep="$keep$daemon "
-    loop=$(parent_of "$daemon")
-    if [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
-      [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
-      keep="$keep$loop "
+  if loop=$(cat /var/run/dockerd-loop.pid 2>/dev/null) && [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
+    [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
+    keep="$keep$loop "
+    if daemon=$(started_by /var/run/docker.pid "$loop" dockerd); then
+      keep="$keep$daemon "
+      if containerd=$(started_by /var/run/docker/containerd/containerd.pid "$daemon" containerd); then
+        keep="$keep$containerd "
+      fi
     fi
-  fi
-  if containerd=$(cat /var/run/docker/containerd/containerd.pid 2>/dev/null) && [ -n "$containerd" ]; then
-    keep="$keep$containerd "
   fi
   echo "$keep"
 }
@@ -135,16 +141,6 @@ clear_files() {
   mkdir -m 700 "$home"
 }
 
-link_tools() {
-  for version_dir in /opt/toolcache/*/*; do
-    [ -d "$version_dir" ] || continue
-    tool_dir="$base/toolcache/${version_dir#/opt/toolcache/}"
-    [ -e "$tool_dir" ] || [ -L "$tool_dir" ] && continue
-    mkdir -p "${tool_dir%/*}"
-    ln -s "$version_dir" "$tool_dir"
-  done
-}
-
 tries=0
 until docker info >/dev/null 2>&1; do
   tries=$((tries + 1))
@@ -174,7 +170,6 @@ if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   rm -rf "$home/.cache"
   ln -s "$base/cache/xdg" "$home/.cache"
 fi
-link_tools
 
 cd /actions-runner
 if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
