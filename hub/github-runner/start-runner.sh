@@ -1,8 +1,12 @@
 #!/bin/sh
 set -eu
 
-jit_config=${JIT_CONFIG:?JIT_CONFIG is required}
-unset JIT_CONFIG
+jit_config=
+IFS= read -r jit_config || true
+if [ -z "$jit_config" ]; then
+  echo "The runner configuration is required on stdin" >&2
+  exit 1
+fi
 
 base=/runner
 [ -d "$base" ] || base=/tmp/runner
