@@ -4,6 +4,10 @@ set -eu
 refusal=
 runner=
 
+present() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+
 parent_of() {
   awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
 }
@@ -40,7 +44,11 @@ stop_job() {
   message=${refusal:-"The job-started hook failed with exit status $1, so the job was stopped before any step ran."}
   echo "::error::$message"
   case "$runner" in
-  /runner | /tmp/runner) rm -f "$runner/.trusted" ;;
+  /runner | /tmp/runner)
+    if ! present "$runner/.branch"; then
+      rm -rf "$runner/.trusted"
+    fi
+    ;;
   esac
   sleep 1
   if worker=$(job_worker); then
@@ -74,16 +82,6 @@ trim_go_build_cache() {
   rm -rf "$go_build_cache"
 }
 
-trusted_run() {
-  case "${GITHUB_EVENT_NAME:-}" in
-  schedule) return 0 ;;
-  push | workflow_dispatch) ;;
-  *) return 1 ;;
-  esac
-  default=$(jq -r '.repository.default_branch // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
-  [ -n "$default" ] && [ "${GITHUB_REF:-}" = "refs/heads/$default" ]
-}
-
 clear_reused() {
   echo "This sandbox ran an earlier job: clearing its work tree, caches and Docker state before this job runs."
   docker ps -aq 2>/dev/null | xargs -r docker rm -fv >/dev/null 2>&1 || true
@@ -97,14 +95,19 @@ link_tools() {
   for version_dir in /opt/toolcache/*/*; do
     [ -d "$version_dir" ] || continue
     tool_dir="$runner/toolcache/${version_dir#/opt/toolcache/}"
-    [ -e "$tool_dir" ] || [ -L "$tool_dir" ] && continue
+    present "$tool_dir" && continue
     mkdir -p "${tool_dir%/*}"
     ln -s "$version_dir" "$tool_dir"
   done
 }
 
+if [ -z "${GITHUB_EVENT_NAME:-}" ]; then
+  refusal="The runner environment does not name the GitHub event, so this job cannot be classified safely."
+  exit 1
+fi
+
 head_repo=
-case "${GITHUB_EVENT_NAME:-}" in
+case "$GITHUB_EVENT_NAME" in
 pull_request | pull_request_target | pull_request_review | pull_request_review_comment)
   head_repo=.pull_request.head.repo
   ;;
@@ -116,26 +119,62 @@ esac
 if [ -n "$head_repo" ]; then
   head=$(jq -r "$head_repo.id // \"none\"" "$GITHUB_EVENT_PATH")
   base=$(jq -r '.repository.id // "unknown"' "$GITHUB_EVENT_PATH")
-  if [ "$head" != "$base" ]; then
+  if [ -z "$head" ] || [ "$head" = 0 ] || [ "$head" != "$base" ]; then
     from=$(jq -r "$head_repo.full_name // \"a deleted repository\"" "$GITHUB_EVENT_PATH")
     refusal="Blaxel runners do not run jobs from forks: this one comes from $from."
     exit 1
   fi
 fi
 
-if [ -e "$runner/.trusted" ]; then
-  if ! trusted_run; then
+run_kind=other
+case "$GITHUB_EVENT_NAME" in
+schedule)
+  run_kind=trusted
+  ;;
+push | workflow_dispatch)
+  default=$(jq -r '.repository.default_branch // ""' "${GITHUB_EVENT_PATH:-}" 2>/dev/null || true)
+  if [ -z "$default" ]; then
+    refusal="The event payload does not name the repository's default branch, so this job cannot be classified safely."
+    exit 1
+  fi
+  if [ "${GITHUB_REF:-}" = "refs/heads/$default" ]; then
+    run_kind=trusted
+  else
+    case "${GITHUB_REF:-}" in
+    refs/heads/?*) run_kind=branch ;;
+    esac
+  fi
+  ;;
+pull_request)
+  run_kind=branch
+  ;;
+esac
+
+if present "$runner/.trusted" && present "$runner/.branch"; then
+  refusal="This sandbox has conflicting trust markers: it is refused before any step runs. Re-run the job to get a fresh sandbox."
+  exit 1
+fi
+
+if present "$runner/.trusted"; then
+  if [ "$run_kind" != trusted ]; then
     refusal="This job does not come from the default branch, but it landed on a sandbox kept for default-branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox."
+    exit 1
+  fi
+elif present "$runner/.branch"; then
+  if [ "$run_kind" != branch ]; then
+    refusal="This job cannot run on a sandbox kept for non-default branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox."
     exit 1
   fi
 else
   if [ "$reused" != false ]; then
     clear_reused
   fi
-  if trusted_run; then
-    : >"$runner/.trusted"
-  fi
+  case "$run_kind" in
+  trusted) : >"$runner/.trusted" ;;
+  branch) : >"$runner/.branch" ;;
+  esac
 fi
+
 link_tools
 trim_go_build_cache
 mkdir -p "${TMPDIR:-/tmp}" "${GOTMPDIR:-/tmp}"
