@@ -95,6 +95,8 @@ type exitEvent struct {
 	Name        string                  `json:"name"`
 	Command     string                  `json:"command"`
 	ExitCode    int                     `json:"exitCode"`
+	Signal      string                  `json:"signal,omitempty"`
+	ExitReason  ExitReason              `json:"exitReason,omitempty"`
 	Status      constants.ProcessStatus `json:"status"`
 	StartedAt   time.Time               `json:"startedAt"`
 	CompletedAt *time.Time              `json:"completedAt"`
@@ -165,6 +167,8 @@ func exitCallbackLocked(p *ProcessInfo) *exitCallback {
 		Name:        p.Name,
 		Command:     p.Command,
 		ExitCode:    p.ExitCode,
+		Signal:      p.Signal,
+		ExitReason:  p.ExitReason,
 		Status:      p.Status,
 		StartedAt:   p.StartedAt,
 		CompletedAt: p.CompletedAt,

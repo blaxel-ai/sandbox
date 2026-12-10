@@ -95,6 +95,7 @@ func (pm *ProcessManager) signalProcessLocked(identifier string, signal syscall.
 	// Publish its terminal outcome and prevent the delayed spawn.
 	if p.runExited && p.CompletedAt != nil {
 		p.Status = status
+		restoreExitDetailsLocked(p)
 	}
 	return nil
 }
@@ -114,24 +115,24 @@ func (pm *ProcessManager) waitForRun(p *ProcessInfo, cmd *exec.Cmd, callback fun
 	p.logLock.Lock()
 	p.Logs, p.Stdout, p.Stderr = nil, nil, nil
 	p.logLock.Unlock()
+	code, signal, reason := exitOutcome(err)
+	diskWasFull := failedOnFullDisk(code, reason)
 	now := time.Now()
 	pm.mu.Lock()
 	p.CompletedAt = &now
-	p.ExitCode = 0
+	p.ExitCode, p.Signal, p.ExitReason = code, signal, reason
 	p.Status = StatusCompleted
 	if err != nil {
 		p.Status = StatusFailed
-		p.ExitCode = 1
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			p.ExitCode = exitErr.ExitCode()
-		}
 	}
+	refineExitReasonLocked(p, diskWasFull)
 	if p.terminationRequested != "" {
 		p.Status = p.terminationRequested
 	}
 	restart := shouldRestart(p)
 	if restart {
 		p.Status = StatusRunning
+		holdExitDetailsLocked(p)
 	}
 	if p.stopTimeout != nil {
 		p.stopTimeoutOnce.Do(func() { close(p.stopTimeout) })

@@ -1781,6 +1781,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
+                    },
+                    "507": {
+                        "description": "No space left on device",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
                     }
                 }
             }
@@ -3347,8 +3353,21 @@ const docTemplate = `{
                     "example": "Wed, 01 Jan 2023 12:01:00 GMT"
                 },
                 "exitCode": {
+                    "description": "Exit status; 128+N when signal N ended the process (137 for SIGKILL), -1 when unknown",
                     "type": "integer",
                     "example": 0
+                },
+                "exitReason": {
+                    "description": "Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs",
+                    "type": "string",
+                    "enum": [
+                        "exited",
+                        "signal",
+                        "timeout",
+                        "disk_full",
+                        "unknown"
+                    ],
+                    "example": "exited"
                 },
                 "keepAlive": {
                     "description": "Whether scale-to-zero is disabled for this process",
@@ -3378,6 +3397,11 @@ const docTemplate = `{
                 "restartOnFailure": {
                     "type": "boolean",
                     "example": true
+                },
+                "signal": {
+                    "description": "Signal that ended the process, when one did",
+                    "type": "string",
+                    "example": "SIGKILL"
                 },
                 "startedAt": {
                     "description": "Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)",

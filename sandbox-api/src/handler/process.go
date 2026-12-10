@@ -79,9 +79,11 @@ type ProcessResponse struct {
 	Name             string `json:"name" example:"my-process" binding:"required"`
 	Command          string `json:"command" example:"ls -la" binding:"required"`
 	Status           string `json:"status" example:"running" enums:"failed,killed,stopped,running,completed" binding:"required"`
-	StartedAt        string `json:"startedAt" example:"Wed, 01 Jan 2023 12:00:00 GMT" binding:"required"`   // Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)
-	CompletedAt      string `json:"completedAt" example:"Wed, 01 Jan 2023 12:01:00 GMT" binding:"required"` // Completion time, same format as startedAt. Empty string while the process runs
-	ExitCode         int    `json:"exitCode" example:"0" binding:"required"`
+	StartedAt        string `json:"startedAt" example:"Wed, 01 Jan 2023 12:00:00 GMT" binding:"required"`                  // Start time as an HTTP date (RFC 1123, e.g. Wed, 01 Jan 2023 12:00:00 GMT)
+	CompletedAt      string `json:"completedAt" example:"Wed, 01 Jan 2023 12:01:00 GMT" binding:"required"`                // Completion time, same format as startedAt. Empty string while the process runs
+	ExitCode         int    `json:"exitCode" example:"0" binding:"required"`                                               // Exit status; 128+N when signal N ended the process (137 for SIGKILL), -1 when unknown
+	Signal           string `json:"signal,omitempty" example:"SIGKILL"`                                                    // Signal that ended the process, when one did
+	ExitReason       string `json:"exitReason,omitempty" example:"exited" enums:"exited,signal,timeout,disk_full,unknown"` // Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs
 	WorkingDir       string `json:"workingDir" example:"/home/user" binding:"required"`
 	Logs             string `json:"logs" example:"logs output" binding:"required"`
 	Stdout           string `json:"stdout" example:"stdout output" binding:"required"`
@@ -153,7 +155,7 @@ func processResponse(p process.ProcessSnapshot) ProcessResponse {
 	return ProcessResponse{
 		PID: p.PID, Name: p.Name, Command: p.Command, Status: string(p.Status),
 		StartedAt:   p.StartedAt.Format("Mon, 02 Jan 2006 15:04:05 GMT"),
-		CompletedAt: completedAt, ExitCode: p.ExitCode, WorkingDir: p.WorkingDir,
+		CompletedAt: completedAt, ExitCode: p.ExitCode, Signal: p.Signal, ExitReason: string(p.ExitReason), WorkingDir: p.WorkingDir,
 		Logs: processOutputString(p.Logs), Stdout: processOutputString(p.Stdout), Stderr: processOutputString(p.Stderr),
 		RestartOnFailure: p.RestartOnFailure, MaxRestarts: p.MaxRestarts,
 		RestartCount: p.RestartCount, KeepAlive: p.KeepAlive, Stdin: p.Stdin,
@@ -252,6 +254,7 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Failure 422 {object} ErrorResponse "Unprocessable entity"
 // @Failure 500 {object} ErrorResponse "Internal server error"
 // @Failure 503 {object} ErrorResponse "The idempotency key could not be saved; nothing was started"
+// @Failure 507 {object} ErrorResponse "No space left on device"
 // @Router /process [post]
 func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	if wantsProcessStream(c.GetHeader("Accept")) {
@@ -365,6 +368,9 @@ func startError(err error) (int, error) {
 		return http.StatusConflict, process.ErrIdempotencyKeyInterrupted
 	case errors.Is(err, process.ErrIdempotencyKeyEvicted):
 		return http.StatusConflict, process.ErrIdempotencyKeyEvicted
+	case errors.Is(err, process.ErrNoSpace):
+		// The disk had no room for the process: tell it apart from a bad request.
+		return http.StatusInsufficientStorage, process.ErrNoSpace
 	case errors.Is(err, process.ErrIdempotencyNotDurable):
 		// Nothing started: the same request can be retried.
 		return http.StatusServiceUnavailable, err
