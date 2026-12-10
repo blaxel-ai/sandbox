@@ -64,6 +64,20 @@ type ProcessState struct {
 	EffectiveWorkingDir string `json:"effectiveWorkingDir,omitempty"`
 
 	TerminationRequested constants.ProcessStatus `json:"terminationRequested,omitempty"`
+
+	// IdempotencyKey is the key the process was started with, kept with the
+	// record so a retry after a sandbox-api restart still finds it.
+	IdempotencyKey         string `json:"idempotencyKey,omitempty"`
+	IdempotencyFingerprint string `json:"idempotencyFingerprint,omitempty"`
+
+	// RecordID names the process's durable record and tells apart processes
+	// that had the same PID. CreatedAt is when it was first started.
+	RecordID  string    `json:"recordId,omitempty"`
+	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// ProcessStartTicks is when the kernel started the current run. Unlike the
+	// command line, it survives the shell exec-ing its last command, and it
+	// tells a reused PID apart. Zero where it could not be read.
+	ProcessStartTicks uint64 `json:"processStartTicks,omitempty"`
 }
 
 // ManagerState represents the full state of the process manager
@@ -95,59 +109,7 @@ func (pm *ProcessManager) SaveState() error {
 	logrus.WithField("totalInMemory", len(pm.processes)).Info("SaveState: starting to save processes")
 
 	for pid, proc := range pm.processes {
-		// Safely read logs under lock
-		proc.logLock.RLock()
-		var logs, stdout, stderr string
-		var logsBytes, stdoutBytes, stderrBytes int
-		if proc.logs != nil {
-			logs = proc.logs.tail()
-			logsBytes = proc.logs.Len()
-		}
-		if proc.stdout != nil {
-			stdout = proc.stdout.tail()
-			stdoutBytes = proc.stdout.Len()
-		}
-		if proc.stderr != nil {
-			stderr = proc.stderr.tail()
-			stderrBytes = proc.stderr.Len()
-		}
-		incomplete := proc.logIncomplete
-		proc.logLock.RUnlock()
-
-		state.Processes[pid] = ProcessState{
-			TerminationRequested: proc.terminationRequested,
-			EffectiveWorkingDir:  proc.EffectiveWorkingDir,
-
-			PID:              proc.PID,
-			Name:             proc.Name,
-			Command:          proc.Command,
-			ProcessPid:       proc.ProcessPid,
-			StartedAt:        proc.StartedAt,
-			CompletedAt:      proc.CompletedAt,
-			ExitCode:         proc.ExitCode,
-			Status:           proc.Status,
-			WorkingDir:       proc.WorkingDir,
-			LogFile:          proc.LogFile,
-			LogFormat:        proc.LogFormat,
-			LogIncomplete:    incomplete,
-			StdoutFile:       proc.StdoutFile,
-			StderrFile:       proc.StderrFile,
-			Logs:             logs,
-			Stdout:           stdout,
-			Stderr:           stderr,
-			StdoutBytes:      stdoutBytes,
-			StderrBytes:      stderrBytes,
-			LogsBytes:        logsBytes,
-			RestartOnFailure: proc.RestartOnFailure,
-			Stdin:            proc.Stdin,
-			MaxRestarts:      proc.MaxRestarts,
-			RestartCount:     proc.RestartCount,
-			Env:              proc.Env,
-			KeepAlive:        proc.KeepAlive,
-			Timeout:          proc.Timeout,
-			CallbackURL:      proc.Callback.URL,
-			CallbackSecret:   proc.Callback.Secret,
-		}
+		state.Processes[pid] = processStateLocked(proc, true)
 
 		logrus.WithFields(logrus.Fields{
 			"pid":         proc.PID,
@@ -200,36 +162,122 @@ func (pm *ProcessManager) SaveState() error {
 	return nil
 }
 
+// processStateLocked is the serializable state of proc; pm.mu must be held.
+// The log tails are only needed by processes that predate structured logs, whose
+// offsets are restored from them; withTails false leaves them out.
+func processStateLocked(proc *ProcessInfo, withTails bool) ProcessState {
+	// Safely read logs under lock
+	proc.logLock.RLock()
+	var logs, stdout, stderr string
+	var logsBytes, stdoutBytes, stderrBytes int
+	if proc.logs != nil {
+		logs = proc.logs.tail()
+		logsBytes = proc.logs.Len()
+	}
+	if proc.stdout != nil {
+		stdout = proc.stdout.tail()
+		stdoutBytes = proc.stdout.Len()
+	}
+	if proc.stderr != nil {
+		stderr = proc.stderr.tail()
+		stderrBytes = proc.stderr.Len()
+	}
+	incomplete := proc.logIncomplete
+	proc.logLock.RUnlock()
+
+	st := ProcessState{
+		TerminationRequested: proc.terminationRequested,
+		EffectiveWorkingDir:  proc.EffectiveWorkingDir,
+
+		PID:              proc.PID,
+		Name:             proc.Name,
+		Command:          proc.Command,
+		ProcessPid:       proc.ProcessPid,
+		StartedAt:        proc.StartedAt,
+		CompletedAt:      proc.CompletedAt,
+		ExitCode:         proc.ExitCode,
+		Status:           proc.Status,
+		WorkingDir:       proc.WorkingDir,
+		LogFile:          proc.LogFile,
+		LogFormat:        proc.LogFormat,
+		LogIncomplete:    incomplete,
+		StdoutFile:       proc.StdoutFile,
+		StderrFile:       proc.StderrFile,
+		Logs:             logs,
+		Stdout:           stdout,
+		Stderr:           stderr,
+		StdoutBytes:      stdoutBytes,
+		StderrBytes:      stderrBytes,
+		LogsBytes:        logsBytes,
+		RestartOnFailure: proc.RestartOnFailure,
+		Stdin:            proc.Stdin,
+		MaxRestarts:      proc.MaxRestarts,
+		RestartCount:     proc.RestartCount,
+		Env:              proc.Env,
+		KeepAlive:        proc.KeepAlive,
+		Timeout:          proc.Timeout,
+		CallbackURL:      proc.Callback.URL,
+		CallbackSecret:   proc.Callback.Secret,
+
+		IdempotencyKey:         proc.IdempotencyKey,
+		IdempotencyFingerprint: proc.idempotencyFingerprint,
+		RecordID:               proc.recordID,
+		CreatedAt:              proc.createdAt,
+		ProcessStartTicks:      proc.startTicks,
+	}
+
+	if !withTails && st.LogFormat == structuredLogFormat {
+		st.Logs, st.Stdout, st.Stderr = "", "", ""
+	}
+	return st
+}
+
 // LoadState loads process state from disk and recovers running processes
 func (pm *ProcessManager) LoadState() error {
 	stateFile := GetStateFilePath()
 
 	logrus.WithField("path", stateFile).Info("LoadState: attempting to load state file")
 
-	data, err := os.ReadFile(stateFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			logrus.WithField("path", stateFile).Warn("LoadState: No process state file found, starting fresh")
-			return nil
-		}
-		return fmt.Errorf("failed to read state file: %w", err)
-	}
-
-	logrus.WithFields(logrus.Fields{
-		"path":     stateFile,
-		"fileSize": len(data),
-	}).Info("LoadState: state file read successfully")
-
+	// The state file is a full snapshot, written on upgrade and around an
+	// archive; the per-process records are written on every start and exit.
+	// Either may be missing, and for a process both know the newer one wins.
 	var state ManagerState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("failed to unmarshal state: %w", err)
+	var snapshotErr error
+	data, err := os.ReadFile(stateFile)
+	switch {
+	case os.IsNotExist(err):
+		logrus.WithField("path", stateFile).Info("LoadState: no process state file")
+	case err != nil:
+		snapshotErr = fmt.Errorf("failed to read state file: %w", err)
+	default:
+		logrus.WithFields(logrus.Fields{
+			"path":     stateFile,
+			"fileSize": len(data),
+		}).Info("LoadState: state file read successfully")
+		if err := json.Unmarshal(data, &state); err != nil {
+			snapshotErr = fmt.Errorf("failed to unmarshal state: %w", err)
+			state = ManagerState{}
+		}
 	}
+	if state.Processes == nil {
+		state.Processes = make(map[string]ProcessState)
+	}
+
+	records, pending := pm.readRecords()
+	var evicted []ProcessState
+	state.Processes, evicted = mergeProcessStates(state, records)
 
 	logrus.WithFields(logrus.Fields{
 		"version":      state.Version,
 		"savedAt":      state.SavedAt,
+		"records":      len(records),
 		"processCount": len(state.Processes),
-	}).Info("LoadState: state file parsed")
+	}).Info("LoadState: process state parsed")
+
+	// Rewrite every record from the rebuilt table: processes found dead are
+	// now final, and ones only the snapshot knew get a record of their own.
+	// Deferred before the unlock below, so it runs after it.
+	defer pm.persistAll()
 
 	// A process found dead is notified now; save its terminal state, or the
 	// next API restart finds it "running" again and notifies a second time.
@@ -270,8 +318,12 @@ func (pm *ProcessManager) LoadState() error {
 
 		// Create ProcessInfo from saved state
 		proc := &ProcessInfo{
-			terminationRequested: procState.TerminationRequested,
-			EffectiveWorkingDir:  procState.EffectiveWorkingDir,
+			terminationRequested:   procState.TerminationRequested,
+			EffectiveWorkingDir:    procState.EffectiveWorkingDir,
+			idempotencyFingerprint: procState.IdempotencyFingerprint,
+			recordID:               procState.RecordID,
+			createdAt:              procState.CreatedAt,
+			startTicks:             procState.ProcessStartTicks,
 
 			PID:              procState.PID,
 			Name:             procState.Name,
@@ -295,6 +347,7 @@ func (pm *ProcessManager) LoadState() error {
 			KeepAlive:        procState.KeepAlive,
 			Timeout:          procState.Timeout,
 			Callback:         ExitCallback{URL: procState.CallbackURL, Secret: procState.CallbackSecret},
+			IdempotencyKey:   procState.IdempotencyKey,
 			Done:             make(chan struct{}),
 			TailDone:         make(chan struct{}),
 			Finished:         make(chan struct{}),
@@ -302,6 +355,14 @@ func (pm *ProcessManager) LoadState() error {
 			stderr:           newLogBuffer(),
 			logs:             newLogBuffer(),
 			logWriters:       make([]io.Writer, 0),
+		}
+
+		// Entries from before records had an identity get one now.
+		if proc.recordID == "" {
+			proc.recordID = newRecordID()
+		}
+		if proc.createdAt.IsZero() {
+			proc.createdAt = proc.StartedAt
 		}
 
 		// Restore accumulated logs from saved state
@@ -344,9 +405,8 @@ func (pm *ProcessManager) LoadState() error {
 		}
 
 		if isRunning && procState.Status == StatusRunning {
-			// Verify the process command matches what we expect
-			// This prevents adopting arbitrary processes that happen to have the same PID
-			if !verifyProcessCommand(proc.ProcessPid, proc.Command) {
+			// Verify it is the same process, not another that took its PID.
+			if !sameProcess(proc.ProcessPid, procState) {
 				logrus.WithFields(logrus.Fields{
 					"pid":         proc.PID,
 					"name":        proc.Name,
@@ -440,6 +500,8 @@ func (pm *ProcessManager) LoadState() error {
 		pm.processes[pid] = proc
 	}
 
+	pm.indexIdempotencyKeysLocked(pending, evicted)
+
 	logrus.WithFields(logrus.Fields{
 		"totalProcesses":    len(state.Processes),
 		"recoveredRunning":  recoveredCount,
@@ -447,7 +509,7 @@ func (pm *ProcessManager) LoadState() error {
 		"alreadyCompleted":  len(state.Processes) - recoveredCount - deadCount,
 	}).Info("Process state loaded from disk")
 
-	return nil
+	return snapshotErr
 }
 
 // Drain output written while the API was offline before publishing completion.
@@ -513,9 +575,13 @@ func isProcessRunning(pid int) bool {
 
 // reapZombieProcess attempts to reap a zombie process and get its exit code
 // Returns the exit code if available, or 0 if we couldn't determine it
-func reapZombieProcess(pid int) int {
+//
+// known is false when the status cannot be had: a sandbox-api restarted after a
+// crash is not the parent of the processes it adopted, so their exit status
+// went to whoever reaped them. That is not a success.
+func reapZombieProcess(pid int) (exitCode int, known bool) {
 	if pid <= 0 {
-		return 0
+		return 0, false
 	}
 
 	// Try to wait on the process to reap it
@@ -529,7 +595,7 @@ func reapZombieProcess(pid int) int {
 			"pid":   pid,
 			"error": err,
 		}).Debug("Could not reap process (not our child)")
-		return 0
+		return 0, false
 	}
 
 	if wpid == pid {
@@ -545,10 +611,10 @@ func reapZombieProcess(pid int) int {
 			"pid":      pid,
 			"exitCode": exitCode,
 		}).Debug("Successfully reaped zombie process")
-		return exitCode
+		return exitCode, true
 	}
 
-	return 0
+	return 0, false
 }
 
 // readLogsSince safely reads log content from a file starting at a given offset.
@@ -714,14 +780,19 @@ func (pm *ProcessManager) monitorAdoptedProcess(proc *ProcessInfo) {
 
 			if !isRunning {
 				// Reap before publishing the terminal tuple, just as for a new child.
-				exitCode := reapZombieProcess(proc.ProcessPid)
+				exitCode, known := reapZombieProcess(proc.ProcessPid)
 				now := time.Now()
 				pm.mu.Lock()
 				proc.runExited = true
 				proc.CompletedAt = &now
 				proc.ExitCode = exitCode
 				proc.Status = StatusCompleted
-				if exitCode != 0 {
+				if !known {
+					// Unknown, as for a process found dead at startup: reporting
+					// a success nobody observed would mislead a caller.
+					proc.ExitCode = -1
+					proc.Status = StatusFailed
+				} else if exitCode != 0 {
 					proc.Status = StatusFailed
 				}
 				if proc.terminationRequested != "" {
