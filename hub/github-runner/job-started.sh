@@ -8,6 +8,17 @@ present() {
   [ -e "$1" ] || [ -L "$1" ]
 }
 
+valid_repo_id() {
+  case "${1:-}" in
+  '' | 0 | *[!0-9]*) return 1 ;;
+  *) return 0 ;;
+  esac
+}
+
+marker_matches() {
+  [ -f "$1" ] && [ ! -L "$1" ] && printf '%s\n' "$2" | cmp -s - "$1"
+}
+
 parent_of() {
   awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
 }
@@ -45,7 +56,7 @@ stop_job() {
   echo "::error::$message"
   case "$runner" in
   /runner | /tmp/runner)
-    if ! present "$runner/.branch"; then
+    if ! present "$runner/.branch" && ! present "$runner/.pr"; then
       rm -rf "$runner/.trusted"
     fi
     ;;
@@ -116,17 +127,20 @@ workflow_run)
   ;;
 esac
 
+repo_id=
 if [ -n "$head_repo" ]; then
   head=$(jq -r "$head_repo.id // \"none\"" "$GITHUB_EVENT_PATH")
   base=$(jq -r '.repository.id // "unknown"' "$GITHUB_EVENT_PATH")
-  if [ -z "$head" ] || [ "$head" = 0 ] || [ "$head" != "$base" ]; then
+  if ! valid_repo_id "$head" || ! valid_repo_id "$base" || [ "$head" != "$base" ]; then
     from=$(jq -r "$head_repo.full_name // \"a deleted repository\"" "$GITHUB_EVENT_PATH")
     refusal="Blaxel runners do not run jobs from forks: this one comes from $from."
     exit 1
   fi
+  repo_id=$base
 fi
 
 run_kind=other
+branch_identity=
 case "$GITHUB_EVENT_NAME" in
 schedule)
   run_kind=trusted
@@ -141,16 +155,28 @@ push | workflow_dispatch)
     run_kind=trusted
   else
     case "${GITHUB_REF:-}" in
-    refs/heads/?*) run_kind=branch ;;
+    refs/heads/?*)
+      repo_id=$(jq -r '.repository.id // ""' "${GITHUB_EVENT_PATH:-}" 2>/dev/null || true)
+      if ! valid_repo_id "$repo_id"; then
+        refusal="The event payload does not name a valid repository id, so this job cannot be classified safely."
+        exit 1
+      fi
+      run_kind=branch
+      branch_identity="$repo_id $GITHUB_REF"
+      ;;
     esac
   fi
   ;;
 pull_request)
-  run_kind=branch
+  run_kind="pr"
   ;;
 esac
 
-if present "$runner/.trusted" && present "$runner/.branch"; then
+markers=0
+present "$runner/.trusted" && markers=$((markers + 1))
+present "$runner/.branch" && markers=$((markers + 1))
+present "$runner/.pr" && markers=$((markers + 1))
+if [ "$markers" -gt 1 ]; then
   refusal="This sandbox has conflicting trust markers: it is refused before any step runs. Re-run the job to get a fresh sandbox."
   exit 1
 fi
@@ -161,8 +187,13 @@ if present "$runner/.trusted"; then
     exit 1
   fi
 elif present "$runner/.branch"; then
-  if [ "$run_kind" != branch ]; then
-    refusal="This job cannot run on a sandbox kept for non-default branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox."
+  if [ "$run_kind" != branch ] || ! marker_matches "$runner/.branch" "$branch_identity"; then
+    refusal="This job does not match the branch this sandbox is kept for: it is refused before any step runs. Re-run it to get a fresh sandbox."
+    exit 1
+  fi
+elif present "$runner/.pr"; then
+  if [ "$run_kind" != pr ] || ! marker_matches "$runner/.pr" "$repo_id"; then
+    refusal="This job does not match the same-repo pull request tier this sandbox is kept for: it is refused before any step runs. Re-run it to get a fresh sandbox."
     exit 1
   fi
 else
@@ -171,7 +202,8 @@ else
   fi
   case "$run_kind" in
   trusted) : >"$runner/.trusted" ;;
-  branch) : >"$runner/.branch" ;;
+  branch) printf '%s\n' "$branch_identity" >"$runner/.branch" ;;
+  pr) printf '%s\n' "$repo_id" >"$runner/.pr" ;;
   esac
 fi
 

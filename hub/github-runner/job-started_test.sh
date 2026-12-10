@@ -53,6 +53,11 @@ assert_missing() {
   fi
 }
 
+assert_file_equals() {
+  [ -f "$1" ] && [ ! -L "$1" ] || fail "expected $1 to be a regular file"
+  printf '%s\n' "$2" | cmp -s - "$1" || fail "expected $1 to equal '$2', got: $(cat "$1")"
+}
+
 assert_contains() {
   case "$1" in
   *"$2"*) ;;
@@ -182,6 +187,7 @@ test_fresh_main_push_marks_trusted() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
   assert_exists "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
   assert_exists "$case_dir/tmp"
   assert_exists "$case_dir/gotmp"
@@ -190,11 +196,12 @@ test_fresh_main_push_marks_trusted() {
 test_fresh_schedule_marks_trusted() {
   setup_case
   write_state "$runner_dir" false
-  write_event '{}'
+  write_event '{"schedule":"23 7 * * *"}'
   run_hook schedule refs/heads/main
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
   assert_exists "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
@@ -206,6 +213,7 @@ test_fresh_workflow_dispatch_main_marks_trusted() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
   assert_exists "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
@@ -218,6 +226,7 @@ test_reused_trusted_main_keeps_caches() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
   assert_exists "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
@@ -231,6 +240,7 @@ test_reused_trusted_refuses_develop_push() {
   assert_contains "$hook_output" "kept for default-branch jobs"
   assert_missing "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_docker_not_called
 }
 
@@ -244,28 +254,19 @@ test_reused_trusted_refuses_same_repo_pr() {
   assert_contains "$hook_output" "kept for default-branch jobs"
   assert_missing "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_docker_not_called
 }
 
-test_fresh_develop_push_marks_branch() {
+test_fresh_develop_push_marks_branch_with_repo_and_ref() {
   setup_case
   write_state "$runner_dir" false
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook push refs/heads/develop
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_missing "$runner_dir/.trusted"
-  assert_caches_intact
-}
-
-test_fresh_same_repo_pr_marks_branch() {
-  setup_case
-  write_state "$runner_dir" false
-  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
-  run_hook pull_request refs/pull/42/merge
-  [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
@@ -275,103 +276,208 @@ test_fresh_workflow_dispatch_branch_marks_branch() {
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook workflow_dispatch refs/heads/develop
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
-test_reused_branch_develop_keeps_caches() {
+test_reused_branch_matching_ref_keeps_caches() {
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook push refs/heads/develop
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
+  assert_caches_intact
+
+  run_hook workflow_dispatch refs/heads/develop
+  [ "$hook_status" -eq 0 ] || fail "expected workflow_dispatch on develop to keep caches, got $hook_status: $hook_output"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_caches_intact
 }
 
-test_reused_branch_same_repo_pr_keeps_caches() {
+test_reused_branch_refuses_different_branch_ref() {
   setup_case
-  : >"$runner_dir/.branch"
-  write_state "$runner_dir" true
-  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
-  run_hook pull_request refs/pull/99/merge
-  [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
-  assert_caches_intact
-}
-
-test_reused_branch_refuses_main_push_and_keeps_branch_marker() {
-  setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook push refs/heads/feature-x
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for different branch ref on .branch"
+  assert_contains "$hook_output" "does not match the branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
+  assert_docker_not_called
+}
+
+test_reused_branch_refuses_different_repo_id() {
+  setup_case
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":999,"default_branch":"main"}}'
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for different repo id on .branch"
+  assert_contains "$hook_output" "does not match the branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+  assert_docker_not_called
+}
+
+test_reused_branch_refuses_same_repo_pr() {
+  setup_case
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/42/merge
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for PR on .branch"
+  assert_contains "$hook_output" "does not match the branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+  assert_missing "$runner_dir/.pr"
+  assert_docker_not_called
+}
+
+test_reused_branch_refuses_main_schedule_and_privileged_events() {
+  setup_case
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+
   run_hook push refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for main push on .branch"
-  assert_contains "$hook_output" "kept for non-default branch jobs"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
-  assert_docker_not_called
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook push refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected second main push to stay refused on .branch"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
-}
-
-test_reused_branch_refuses_schedule_and_workflow_dispatch_main() {
-  setup_case
-  : >"$runner_dir/.branch"
-  write_state "$runner_dir" true
-  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook schedule refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for schedule on .branch"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook workflow_dispatch refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for workflow_dispatch on main on .branch"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
-}
-
-test_reused_branch_refuses_tags_and_privileged_events() {
-  setup_case
-  : >"$runner_dir/.branch"
-  write_state "$runner_dir" true
-  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook push refs/tags/v1.0.0
   [ "$hook_status" -ne 0 ] || fail "expected refusal for tag push on .branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook push refs/tags/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for tag named main on .branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+
+  run_hook merge_group refs/heads/gh-readonly-queue/main/pr-1
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for merge_group on .branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
   run_hook pull_request_target refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for pull_request_target on .branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   write_event '{"repository":{"id":100,"default_branch":"main"},"workflow_run":{"head_repository":{"id":100,"full_name":"org/repo"}}}'
   run_hook workflow_run refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for workflow_run on .branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook release refs/tags/v1.0.0
   [ "$hook_status" -ne 0 ] || fail "expected refusal for release on .branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
   assert_docker_not_called
 }
 
-test_fresh_tag_push_stays_unmarked() {
+test_fresh_same_repo_pr_marks_pr_with_repo_id() {
+  setup_case
+  write_state "$runner_dir" false
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/42/merge
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
+  assert_file_equals "$runner_dir/.pr" "100"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_caches_intact
+}
+
+test_reused_pr_different_same_repo_pr_keeps_caches() {
+  setup_case
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/99/merge
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
+  assert_file_equals "$runner_dir/.pr" "100"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_caches_intact
+}
+
+test_reused_pr_refuses_different_repo_id() {
+  setup_case
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":999,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":999,"full_name":"org/other"}}}}'
+  run_hook pull_request refs/pull/1/merge
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for different repo id on .pr"
+  assert_contains "$hook_output" "same-repo pull request tier"
+  assert_file_equals "$runner_dir/.pr" "100"
+  assert_docker_not_called
+}
+
+test_reused_pr_refuses_develop_main_and_privileged_events() {
+  setup_case
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for develop push on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook workflow_dispatch refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for workflow_dispatch on develop on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook push refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for main push on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook push refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected second main push to stay refused on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook schedule refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for schedule on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook push refs/tags/v1.0.0
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for tag push on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  run_hook merge_group refs/heads/gh-readonly-queue/main/pr-1
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for merge_group on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request_target refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for pull_request_target on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+
+  write_event '{"repository":{"id":100,"default_branch":"main"},"workflow_run":{"head_repository":{"id":100,"full_name":"org/repo"}}}'
+  run_hook workflow_run refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for workflow_run on .pr"
+  assert_file_equals "$runner_dir/.pr" "100"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_docker_not_called
+}
+
+test_fresh_other_events_stay_unmarked() {
   setup_case
   write_state "$runner_dir" false
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
@@ -379,10 +485,21 @@ test_fresh_tag_push_stays_unmarked() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0 for fresh tag push, got $hook_status: $hook_output"
   assert_missing "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
+  assert_caches_intact
+
+  setup_case
+  write_state "$runner_dir" false
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook merge_group refs/heads/gh-readonly-queue/main/pr-1
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0 for fresh merge_group, got $hook_status: $hook_output"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_caches_intact
 }
 
-test_unmarked_reused_clears_before_marking_trusted() {
+test_unmarked_reused_clears_before_marking_each_tier() {
   setup_case
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
@@ -390,28 +507,37 @@ test_unmarked_reused_clears_before_marking_trusted() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
   assert_exists "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_reused_cleared
-}
 
-test_unmarked_reused_clears_before_marking_branch() {
   setup_case
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook push refs/heads/develop
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.pr"
   assert_reused_cleared
-}
 
-test_unmarked_reused_same_repo_pr_clears_before_marking_branch() {
   setup_case
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
   run_hook pull_request refs/pull/7/merge
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.pr" "100"
   assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_reused_cleared
+
+  setup_case
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook push refs/tags/v1.0.0
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
+  assert_missing "$runner_dir/.trusted"
+  assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_reused_cleared
 }
 
@@ -421,8 +547,7 @@ test_unmarked_malformed_reused_flag_clears() {
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook push refs/heads/develop
   [ "$hook_status" -eq 0 ] || fail "expected exit 0, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
   assert_reused_cleared
 }
 
@@ -439,6 +564,7 @@ test_fork_pr_refused_in_all_marker_states() {
   assert_contains "$hook_output" "from forks"
   assert_missing "$runner_dir/.trusted"
   assert_missing "$runner_dir/.branch"
+  assert_missing "$runner_dir/.pr"
   assert_docker_not_called
 
   setup_case
@@ -449,18 +575,26 @@ test_fork_pr_refused_in_all_marker_states() {
   [ "$hook_status" -ne 0 ] || fail "expected fork PR refusal on .trusted sandbox"
   assert_contains "$hook_output" "from forks"
   assert_missing "$runner_dir/.trusted"
-  assert_missing "$runner_dir/.branch"
   assert_docker_not_called
 
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event "$fork_pr"
   run_hook pull_request refs/pull/1/merge
   [ "$hook_status" -ne 0 ] || fail "expected fork PR refusal on .branch sandbox"
   assert_contains "$hook_output" "from forks"
-  assert_exists "$runner_dir/.branch"
-  assert_missing "$runner_dir/.trusted"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+  assert_docker_not_called
+
+  setup_case
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event "$fork_pr"
+  run_hook pull_request refs/pull/1/merge
+  [ "$hook_status" -ne 0 ] || fail "expected fork PR refusal on .pr sandbox"
+  assert_contains "$hook_output" "from forks"
+  assert_file_equals "$runner_dir/.pr" "100"
   assert_docker_not_called
 
   setup_case
@@ -472,37 +606,86 @@ test_fork_pr_refused_in_all_marker_states() {
   assert_docker_not_called
 
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100\n' >"$runner_dir/.pr"
   write_state "$runner_dir" true
   write_event "$fork_wf_run"
   run_hook workflow_run refs/heads/main
-  [ "$hook_status" -ne 0 ] || fail "expected fork workflow_run refusal on .branch sandbox"
+  [ "$hook_status" -ne 0 ] || fail "expected fork workflow_run refusal on .pr sandbox"
   assert_contains "$hook_output" "from forks"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.pr" "100"
   assert_docker_not_called
 }
 
 test_conflicting_markers_quarantined() {
   setup_case
   : >"$runner_dir/.trusted"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook push refs/heads/main
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for trusted+branch conflict"
+  assert_contains "$hook_output" "conflicting trust markers"
+  assert_exists "$runner_dir/.trusted"
+  assert_exists "$runner_dir/.branch"
+
+  setup_case
+  : >"$runner_dir/.trusted"
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/1/merge
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for trusted+pr conflict"
+  assert_contains "$hook_output" "conflicting trust markers"
+  assert_exists "$runner_dir/.trusted"
+  assert_exists "$runner_dir/.pr"
+
+  setup_case
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected refusal for branch+pr conflict"
+  assert_contains "$hook_output" "conflicting trust markers"
+  assert_exists "$runner_dir/.branch"
+  assert_exists "$runner_dir/.pr"
+}
+
+test_empty_and_symlink_markers_fail_closed() {
+  setup_case
   : >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
-
-  run_hook push refs/heads/main
-  [ "$hook_status" -ne 0 ] || fail "expected refusal for main with conflicting markers"
-  assert_contains "$hook_output" "conflicting trust markers"
-  assert_exists "$runner_dir/.trusted"
-  assert_exists "$runner_dir/.branch"
-
   run_hook push refs/heads/develop
-  [ "$hook_status" -ne 0 ] || fail "expected refusal for develop with conflicting markers"
-  assert_contains "$hook_output" "conflicting trust markers"
-  assert_exists "$runner_dir/.trusted"
+  [ "$hook_status" -ne 0 ] || fail "expected empty .branch marker to fail closed"
   assert_exists "$runner_dir/.branch"
-}
 
-test_dangling_symlink_markers_fail_closed() {
+  setup_case
+  : >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/1/merge
+  [ "$hook_status" -ne 0 ] || fail "expected empty .pr marker to fail closed"
+  assert_exists "$runner_dir/.pr"
+
+  setup_case
+  printf '100 refs/heads/develop\n' >"$case_dir/fake-branch"
+  ln -s "$case_dir/fake-branch" "$runner_dir/.branch"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"}}'
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected symlinked .branch marker to fail closed"
+  assert_exists "$runner_dir/.branch"
+
+  setup_case
+  printf '100\n' >"$case_dir/fake-pr"
+  ln -s "$case_dir/fake-pr" "$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+  run_hook pull_request refs/pull/1/merge
+  [ "$hook_status" -ne 0 ] || fail "expected symlinked .pr marker to fail closed"
+  assert_exists "$runner_dir/.pr"
+
   setup_case
   ln -s "$case_dir/does-not-exist" "$runner_dir/.branch"
   write_state "$runner_dir" true
@@ -520,36 +703,50 @@ test_dangling_symlink_markers_fail_closed() {
   assert_missing "$runner_dir/.trusted"
 }
 
-test_missing_event_name_or_default_branch_refused() {
+test_missing_event_fields_refused() {
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook "" refs/heads/develop
   [ "$hook_status" -ne 0 ] || fail "expected missing event name to be refused"
   assert_contains "$hook_output" "does not name the GitHub event"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
 
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100}}'
   run_hook push refs/heads/develop
   [ "$hook_status" -ne 0 ] || fail "expected missing default_branch to be refused"
   assert_contains "$hook_output" "default branch"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+
+  setup_case
+  write_state "$runner_dir" false
+  write_event '{"repository":{"id":0,"default_branch":"main"}}'
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected invalid repository id 0 to be refused"
+  assert_contains "$hook_output" "valid repository id"
+  assert_missing "$runner_dir/.branch"
+
+  setup_case
+  write_state "$runner_dir" false
+  write_event '{"repository":{"id":"abc","default_branch":"main"}}'
+  run_hook push refs/heads/develop
+  [ "$hook_status" -ne 0 ] || fail "expected non-numeric repository id to be refused"
+  assert_contains "$hook_output" "valid repository id"
+  assert_missing "$runner_dir/.branch"
 }
 
-test_unknown_runner_base_refused() {
+test_unknown_runner_base_and_missing_state_refused() {
   setup_case
   write_state "/etc" false
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
   run_hook push refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected unknown runner base to be refused"
   assert_contains "$hook_output" "unknown base"
-}
 
-test_missing_state_file_refused() {
   setup_case
   rm -f "$state_file"
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
@@ -564,20 +761,20 @@ test_non_main_default_branch_respected() {
   write_event '{"repository":{"id":100,"default_branch":"trunk"}}'
   run_hook push refs/heads/main
   [ "$hook_status" -eq 0 ] || fail "expected main branch on trunk-default repo to mark .branch, got $hook_status: $hook_output"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/main"
   assert_missing "$runner_dir/.trusted"
 
   write_state "$runner_dir" true
   run_hook push refs/heads/trunk
   [ "$hook_status" -ne 0 ] || fail "expected trunk push to be refused on .branch sandbox"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/main"
 }
 
 test_tmp_runner_fallback_base_works() {
   setup_case
   mkdir -p "$tmp_runner_dir/cache/go-build" "$tmp_runner_dir/toolcache" "$tmp_runner_dir/work"
   : >"$tmp_runner_dir/cache/go-build/entry"
-  : >"$tmp_runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$tmp_runner_dir/.branch"
   write_state "$tmp_runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
 
@@ -585,16 +782,28 @@ test_tmp_runner_fallback_base_works() {
   [ "$hook_status" -eq 0 ] || fail "expected exit 0 on /tmp/runner .branch, got $hook_status: $hook_output"
   assert_exists "$tmp_runner_dir/cache/go-build/entry"
   assert_exists "$tmp_runner_dir/toolcache/go/1.27.4"
-  assert_exists "$tmp_runner_dir/.branch"
+  assert_file_equals "$tmp_runner_dir/.branch" "100 refs/heads/develop"
 
   run_hook push refs/heads/main
   [ "$hook_status" -ne 0 ] || fail "expected refusal for main on /tmp/runner .branch"
-  assert_exists "$tmp_runner_dir/.branch"
+  assert_file_equals "$tmp_runner_dir/.branch" "100 refs/heads/develop"
+
+  setup_case
+  mkdir -p "$tmp_runner_dir/cache/go-build" "$tmp_runner_dir/toolcache" "$tmp_runner_dir/work"
+  : >"$tmp_runner_dir/cache/go-build/entry"
+  printf '100\n' >"$tmp_runner_dir/.pr"
+  write_state "$tmp_runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+
+  run_hook pull_request refs/pull/5/merge
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0 on /tmp/runner .pr, got $hook_status: $hook_output"
+  assert_exists "$tmp_runner_dir/cache/go-build/entry"
+  assert_file_equals "$tmp_runner_dir/.pr" "100"
 }
 
-test_trim_go_build_cache_on_branch_sandbox() {
+test_trim_go_build_cache_on_branch_and_pr_sandboxes() {
   setup_case
-  : >"$runner_dir/.branch"
+  printf '100 refs/heads/develop\n' >"$runner_dir/.branch"
   write_state "$runner_dir" true
   write_event '{"repository":{"id":100,"default_branch":"main"}}'
 
@@ -607,7 +816,20 @@ test_trim_go_build_cache_on_branch_sandbox() {
   assert_missing "$runner_dir/cache/go-build"
   assert_exists "$runner_dir/cache/xdg/entry"
   assert_exists "$runner_dir/toolcache/cached-tool/sentinel"
-  assert_exists "$runner_dir/.branch"
+  assert_file_equals "$runner_dir/.branch" "100 refs/heads/develop"
+  assert_docker_not_called
+
+  setup_case
+  printf '100\n' >"$runner_dir/.pr"
+  write_state "$runner_dir" true
+  write_event '{"repository":{"id":100,"default_branch":"main"},"pull_request":{"head":{"repo":{"id":100,"full_name":"org/repo"}}}}'
+
+  run_hook pull_request refs/pull/8/merge $((35 * 1024 * 1024))
+  [ "$hook_status" -eq 0 ] || fail "expected exit 0 above 30 GB on .pr, got $hook_status: $hook_output"
+  assert_missing "$runner_dir/cache/go-build"
+  assert_exists "$runner_dir/cache/xdg/entry"
+  assert_exists "$runner_dir/toolcache/cached-tool/sentinel"
+  assert_file_equals "$runner_dir/.pr" "100"
   assert_docker_not_called
 }
 
@@ -617,27 +839,27 @@ run_test test_fresh_workflow_dispatch_main_marks_trusted
 run_test test_reused_trusted_main_keeps_caches
 run_test test_reused_trusted_refuses_develop_push
 run_test test_reused_trusted_refuses_same_repo_pr
-run_test test_fresh_develop_push_marks_branch
-run_test test_fresh_same_repo_pr_marks_branch
+run_test test_fresh_develop_push_marks_branch_with_repo_and_ref
 run_test test_fresh_workflow_dispatch_branch_marks_branch
-run_test test_reused_branch_develop_keeps_caches
-run_test test_reused_branch_same_repo_pr_keeps_caches
-run_test test_reused_branch_refuses_main_push_and_keeps_branch_marker
-run_test test_reused_branch_refuses_schedule_and_workflow_dispatch_main
-run_test test_reused_branch_refuses_tags_and_privileged_events
-run_test test_fresh_tag_push_stays_unmarked
-run_test test_unmarked_reused_clears_before_marking_trusted
-run_test test_unmarked_reused_clears_before_marking_branch
-run_test test_unmarked_reused_same_repo_pr_clears_before_marking_branch
+run_test test_reused_branch_matching_ref_keeps_caches
+run_test test_reused_branch_refuses_different_branch_ref
+run_test test_reused_branch_refuses_different_repo_id
+run_test test_reused_branch_refuses_same_repo_pr
+run_test test_reused_branch_refuses_main_schedule_and_privileged_events
+run_test test_fresh_same_repo_pr_marks_pr_with_repo_id
+run_test test_reused_pr_different_same_repo_pr_keeps_caches
+run_test test_reused_pr_refuses_different_repo_id
+run_test test_reused_pr_refuses_develop_main_and_privileged_events
+run_test test_fresh_other_events_stay_unmarked
+run_test test_unmarked_reused_clears_before_marking_each_tier
 run_test test_unmarked_malformed_reused_flag_clears
 run_test test_fork_pr_refused_in_all_marker_states
 run_test test_conflicting_markers_quarantined
-run_test test_dangling_symlink_markers_fail_closed
-run_test test_missing_event_name_or_default_branch_refused
-run_test test_unknown_runner_base_refused
-run_test test_missing_state_file_refused
+run_test test_empty_and_symlink_markers_fail_closed
+run_test test_missing_event_fields_refused
+run_test test_unknown_runner_base_and_missing_state_refused
 run_test test_non_main_default_branch_respected
 run_test test_tmp_runner_fallback_base_works
-run_test test_trim_go_build_cache_on_branch_sandbox
+run_test test_trim_go_build_cache_on_branch_and_pr_sandboxes
 
 echo "job-started_test.sh: $passed tests passed"
