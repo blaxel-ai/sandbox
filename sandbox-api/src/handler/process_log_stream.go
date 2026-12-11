@@ -49,7 +49,7 @@ type logJSONStreamWriter struct {
 func (w *logJSONStreamWriter) IsJSONStreamWriter() bool    { return true }
 func (w *logJSONStreamWriter) RequireStructuredLogs() bool { return true }
 
-func (w *logJSONStreamWriter) WriteEvent(eventType, data string) (int, error) {
+func newProcessLogEvent(eventType, data string) ProcessLogEvent {
 	event := ProcessLogEvent{Type: eventType, Data: data}
 	// A read can split a UTF-8 code point, and process output may be binary.
 	// Preserve those bytes instead of silently replacing them with U+FFFD.
@@ -57,7 +57,11 @@ func (w *logJSONStreamWriter) WriteEvent(eventType, data string) (int, error) {
 		event.Data = base64.StdEncoding.EncodeToString([]byte(data))
 		event.Encoding = "base64"
 	}
-	encoded, err := json.Marshal(event)
+	return event
+}
+
+func (w *logJSONStreamWriter) WriteEvent(eventType, data string) (int, error) {
+	encoded, err := json.Marshal(newProcessLogEvent(eventType, data))
 	if err != nil {
 		return 0, err
 	}
