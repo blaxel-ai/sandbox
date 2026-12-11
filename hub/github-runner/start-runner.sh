@@ -67,10 +67,7 @@ clear_docker() {
 }
 
 clear_binfmt_misc() {
-  binfmt_status=${1:-/proc/sys/fs/binfmt_misc/status}
-  if [ ! -L "$binfmt_status" ] && [ -f "$binfmt_status" ] && [ -w "$binfmt_status" ]; then
-    { printf '%s\n' -1 >"$binfmt_status"; } 2>/dev/null || true
-  fi
+  /usr/local/bin/clear-binfmt-misc
 }
 
 keep_git_config() {

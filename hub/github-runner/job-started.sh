@@ -63,6 +63,11 @@ case "$runner" in
   exit 1
   ;;
 esac
+
+if ! /usr/local/bin/clear-binfmt-misc; then
+  refusal="Failed to reset binfmt_misc before starting this job."
+  exit 1
+fi
 go_build_cache=$runner/cache/go-build
 go_build_cache_limit_kb=$((30 * 1024 * 1024))
 
