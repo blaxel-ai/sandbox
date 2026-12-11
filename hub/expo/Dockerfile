@@ -24,11 +24,12 @@ WORKDIR /blaxel/app
 # Install web dependencies and expo-asset for asset loading support
 RUN npx expo install react-dom react-native-web expo-asset
 
-# Pre-warm Metro bundler cache by starting the dev server briefly
-RUN timeout 60 npx expo start --web --port 8081 2>/dev/null || true
-
 ENV HOME=/blaxel
 ENV PATH="/usr/local/bin:$PATH"
+
+# Pre-warm Metro bundler cache by starting the dev server briefly
+COPY /hub/expo/warm-metro-cache.sh /warm-metro-cache.sh
+RUN sh /warm-metro-cache.sh
 
 COPY /hub/expo/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
