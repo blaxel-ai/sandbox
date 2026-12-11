@@ -64,6 +64,10 @@ case "$runner" in
   ;;
 esac
 
+if ! /usr/local/bin/stop-job-processes; then
+  refusal="Failed to stop leftover processes before starting this job."
+  exit 1
+fi
 if ! /usr/local/bin/clear-binfmt-misc; then
   refusal="Failed to reset binfmt_misc before starting this job."
   exit 1
