@@ -6,6 +6,7 @@ start_docker() {
   sysctl -w net.ipv6.conf.default.forwarding=1 net.ipv6.conf.all.forwarding=1 >/dev/null 2>&1 || true
   mkdir -p /sys/fs/cgroup
   mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
+  mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
 
   data_root=/var/lib/docker
   if [ -d /runner ]; then

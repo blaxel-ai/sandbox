@@ -24,6 +24,7 @@ echo 1 > /proc/sys/net/ipv4/ip_forward
 # Setup Docker
 mkdir -p /sys/fs/cgroup
 mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
+mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc 2>/dev/null || true
 mkdir -p /etc/docker
 cat > /etc/docker/daemon.json <<'JSON'
 {

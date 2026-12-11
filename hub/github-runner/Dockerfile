@@ -73,6 +73,8 @@ COPY --from=sandbox-api /sandbox-api /usr/local/bin/sandbox-api
 COPY hub/github-runner/entrypoint.sh /entrypoint.sh
 COPY hub/github-runner/start-runner.sh /usr/local/bin/start-runner
 COPY hub/github-runner/job-started.sh /usr/local/bin/job-started.sh
-RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh
+COPY hub/github-runner/clear-binfmt-misc.sh /usr/local/bin/clear-binfmt-misc
+COPY hub/github-runner/stop-job-processes.sh /usr/local/bin/stop-job-processes
+RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh /usr/local/bin/clear-binfmt-misc /usr/local/bin/stop-job-processes
 
 ENTRYPOINT ["/entrypoint.sh"]
