@@ -66,6 +66,13 @@ clear_docker() {
   docker volume prune -af >/dev/null || true
 }
 
+clear_binfmt_misc() {
+  binfmt_status=${1:-/proc/sys/fs/binfmt_misc/status}
+  if [ ! -L "$binfmt_status" ] && [ -f "$binfmt_status" ] && [ -w "$binfmt_status" ]; then
+    { printf '%s\n' -1 >"$binfmt_status"; } 2>/dev/null || true
+  fi
+}
+
 keep_git_config() {
   awk '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -142,6 +149,7 @@ done
 
 stop_job_processes
 clear_docker
+clear_binfmt_misc
 clear_checkouts
 clear_files
 git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
