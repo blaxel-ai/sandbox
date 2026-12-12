@@ -105,8 +105,10 @@ jobs:
         if: matrix.mode == 'root'
         working-directory: sandbox-api/integration-tests
         run: |
+          # Static, so it runs whatever glibc the container has.
+          (cd .. && CGO_ENABLED=0 go build -o /tmp/sandbox-api-static .)
           docker run -d --rm --name devnull-api --network host \
-            -v /tmp/sandbox-api:/usr/local/bin/sandbox-api:ro \
+            -v /tmp/sandbox-api-static:/usr/local/bin/sandbox-api:ro \
             -e SANDBOX_LOG_DIR=/tmp/sandbox-logs \
             ubuntu:24.04 /usr/local/bin/sandbox-api -port 8081
           for _ in $(seq 30); do
