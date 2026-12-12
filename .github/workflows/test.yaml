@@ -97,6 +97,28 @@ jobs:
         # sandbox network stack, which a bare runner does not have.
         run: go test -v . ./tests/codegen/... ./tests/drive/... ./tests/filesystem/... ./tests/identity/... ./tests/mcp/... ./tests/process/... ./tests/welcome/...
 
+      # TestProcessStartsAfterDevNullIsDeleted deletes /dev/null where the API
+      # runs, so it gets its own API in a throwaway container instead of the
+      # one above, which runs on the runner. Root mode only: a workload user
+      # cannot delete /dev/null.
+      - name: Run /dev/null test against a throwaway container
+        if: matrix.mode == 'root'
+        working-directory: sandbox-api/integration-tests
+        run: |
+          # Static, so it runs whatever glibc the container has.
+          (cd .. && CGO_ENABLED=0 go build -o /tmp/sandbox-api-static .)
+          docker run -d --rm --name devnull-api --network host \
+            -v /tmp/sandbox-api-static:/usr/local/bin/sandbox-api:ro \
+            -e SANDBOX_LOG_DIR=/tmp/sandbox-logs \
+            ubuntu:24.04 /usr/local/bin/sandbox-api -port 8081
+          for _ in $(seq 30); do
+            curl -sf http://localhost:8081/health > /dev/null && break
+            sleep 1
+          done
+          API_BASE_URL=http://localhost:8081 DEVNULL_CONTAINER_TEST=1 \
+            go test -v -count=1 -run TestProcessStartsAfterDevNullIsDeleted ./tests/process/
+          docker stop devnull-api
+
       - name: Run isolation tests
         if: matrix.mode == 'isolation'
         working-directory: sandbox-api/integration-tests
