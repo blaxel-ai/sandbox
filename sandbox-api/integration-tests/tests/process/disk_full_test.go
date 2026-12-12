@@ -203,7 +203,9 @@ func TestDiskFull(t *testing.T) {
 	} {
 		t.Run("KilledProcessReports"+test.name, func(t *testing.T) {
 			name := uniqueName("disk-full-signal")
-			status, body := startDiskFullProcess(t, name, "sleep 300", false)
+			// exec: sleep itself must be the process the signal ends. A shell left
+			// as the parent may trap SIGTERM and exit 143 on its own.
+			status, body := startDiskFullProcess(t, name, "exec sleep 300", false)
 			require.Equal(t, http.StatusOK, status, "%s", body)
 			t.Cleanup(func() {
 				if r, err := common.MakeRequest(http.MethodDelete, "/process/"+name+"/kill", nil); err == nil {
