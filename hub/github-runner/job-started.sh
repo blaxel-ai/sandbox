@@ -83,14 +83,23 @@ trim_go_build_cache() {
   rm -rf "$go_build_cache"
 }
 
+# trusted_run matches the control plane's TrustedRun: runs of the repository
+# itself share the sandboxes of their workflow, whatever their branch. Fork
+# runs are refused below. pull_request_target and workflow_run run on behalf
+# of a pull request, and Dependabot runs third-party package code nobody
+# reviewed: they never keep or reuse a warm sandbox.
 trusted_run() {
   case "${GITHUB_EVENT_NAME:-}" in
-  schedule) return 0 ;;
-  push | workflow_dispatch) ;;
+  push | pull_request | merge_group | schedule | workflow_dispatch) ;;
   *) return 1 ;;
   esac
-  default=$(jq -r '.repository.default_branch // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)
-  [ -n "$default" ] && [ "${GITHUB_REF:-}" = "refs/heads/$default" ]
+  case "${GITHUB_ACTOR:-}:${GITHUB_TRIGGERING_ACTOR:-}" in
+  'dependabot[bot]':* | *:'dependabot[bot]') return 1 ;;
+  esac
+  case "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" in
+  dependabot/*) return 1 ;;
+  esac
+  return 0
 }
 
 clear_reused() {
@@ -134,7 +143,7 @@ fi
 
 if [ -e "$runner/.trusted" ]; then
   if ! trusted_run; then
-    refusal="This job does not come from the default branch, but it landed on a sandbox kept for default-branch jobs: it is refused before any step runs. Re-run it to get a fresh sandbox."
+    refusal="This job cannot use a sandbox its workflow keeps warm (it comes from pull_request_target, workflow_run or Dependabot), but it landed on one: it is refused before any step runs. Re-run it to get a fresh sandbox."
     exit 1
   fi
 else
