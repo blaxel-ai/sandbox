@@ -195,15 +195,21 @@ func TestExitReasonSurvivesStateRoundTrip(t *testing.T) {
 }
 
 func TestLowButNotExhaustedDiskStaysExited(t *testing.T) {
-	// 512 KiB left: under the start reserve, but writes still succeed, so a
+	// 32 KiB left: under the start reserve, but writes still succeed, so a
 	// non-zero exit is the process's own failure, not the disk's.
-	const free = 512 << 10
+	free := uint64(32 << 10)
 	original := diskFull
 	diskFull = func(_ string, minFree uint64) bool { return free < minFree }
 	t.Cleanup(func() { diskFull = original })
 	if checkLogSpace() == nil {
 		t.Fatal("start check should keep its reserve")
 	}
+	// 512 KiB left: the command that frees space (rm) must still start.
+	free = 512 << 10
+	if err := checkLogSpace(); err != nil {
+		t.Fatalf("start refused with 512 KiB free: %v", err)
+	}
+	free = 32 << 10
 	if failedOnFullDisk(7, ExitReasonExited) {
 		t.Fatal("exit with free space left reported as disk_full")
 	}

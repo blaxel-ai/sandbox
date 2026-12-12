@@ -31,8 +31,11 @@ const (
 // including any error it prints, would be lost and it would fail silently.
 var ErrNoSpace = errors.New("no space left on device: free up disk space in the sandbox and retry")
 
-// minFreeLogBytes is the free space below which a process is not started.
-const minFreeLogBytes = 1 << 20
+// minFreeLogBytes is the free space below which a process is not started. It
+// is kept small on purpose: on a nearly full disk the command a client runs is
+// often the one that frees space (rm, a cache clean), and it must still start.
+// Below this there is no room left even for an error message.
+const minFreeLogBytes = 64 << 10
 
 // diskFull reports whether the filesystem holding dir has less than minFree
 // bytes available, or no free inodes. It is a var so tests can simulate a
