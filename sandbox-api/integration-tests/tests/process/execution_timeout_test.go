@@ -43,7 +43,9 @@ func requireTimeoutCommandDead(t *testing.T, name string) {
 	state := readTerminationState(t, name)
 	require.NotNil(t, state.CompletedAt)
 	require.NotEmpty(t, *state.CompletedAt)
-	require.Equal(t, -1, state.ExitCode)
+	require.Equal(t, 137, state.ExitCode)
+	require.Equal(t, "timeout", state.ExitReason)
+	require.Equal(t, "SIGKILL", state.Signal)
 
 	// The public process ID can remain stable across restarts. Read the actual
 	// shell PID instead, then check the OS through a separate API command.
