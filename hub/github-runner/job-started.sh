@@ -64,13 +64,13 @@ case "$runner" in
   ;;
 esac
 
+# Best effort: start-runner already ran both helpers before the runner took a
+# job, so a failure here must not refuse the job.
 if ! /usr/local/bin/stop-job-processes; then
-  refusal="Failed to stop leftover processes before starting this job."
-  exit 1
+  echo "Could not stop leftover processes before this job: continuing." >&2
 fi
 if ! /usr/local/bin/clear-binfmt-misc; then
-  refusal="Failed to reset binfmt_misc before starting this job."
-  exit 1
+  echo "Could not reset binfmt_misc before this job: continuing." >&2
 fi
 go_build_cache=$runner/cache/go-build
 go_build_cache_limit_kb=$((30 * 1024 * 1024))
