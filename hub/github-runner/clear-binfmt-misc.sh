@@ -166,6 +166,53 @@ inspect_mountinfo() {
           exit 0
         }
 
+        # The procfs this process sees is the topmost one on proc_dir. A
+        # sandbox mounts its own procfs over the one of the VM init, so the
+        # first procfs on proc_dir can belong to another PID namespace:
+        # unmounting the one above it would leave every process with a /proc
+        # that does not list it. Mounts at proc_dir below the topmost procfs,
+        # and everything under them, are covered and out of reach: drop them.
+        base_pos = 0
+        for (i = 1; i <= nrec; i++) {
+          id = ids[i]
+          if (mps[id] == proc_dir && fstypes[id] == "proc" && roots[id] == "/") {
+            base_pos = i
+          }
+        }
+        if (base_pos == 0) {
+          print "ERROR:procfs mount missing or replaced"
+          exit 0
+        }
+        for (i = 1; i < base_pos; i++) {
+          if (mps[ids[i]] == proc_dir) {
+            hidden[ids[i]] = 1
+          }
+        }
+        # A mount is hidden when its parent is. Mounts stacked on proc_dir
+        # from the topmost procfs up are children of the procfs they cover,
+        # yet visible. Repeat until stable: mountinfo is not always in order.
+        changed = 1
+        while (changed) {
+          changed = 0
+          for (i = 1; i <= nrec; i++) {
+            id = ids[i]
+            if ((id in hidden) || (mps[id] == proc_dir && i >= base_pos)) continue
+            if (parents[id] in hidden) {
+              hidden[id] = 1
+              changed = 1
+            }
+          }
+        }
+        kept = 0
+        for (i = 1; i <= nrec; i++) {
+          id = ids[i]
+          if (id in hidden) continue
+          kept++
+          ids[kept] = id
+          pos[id] = kept
+        }
+        nrec = kept
+
         base_proc_id = ""
         first_proc_seen = 0
         for (i = 1; i <= nrec; i++) {

@@ -239,7 +239,9 @@ mp_esc=\$(printf '%s' "\$4" | awk '
   }
 ')
 next_id=\$(awk 'BEGIN { max = 100 } { if ((\$1 + 0) > max) max = \$1 + 0 } END { print max + 1 }' "$case_dir/mountinfo")
-printf '%s 20 0:38 / %s rw,relatime - binfmt_misc binfmt_misc rw\n' "\$next_id" "\$mp_esc" >>"$case_dir/mountinfo"
+# Like the kernel: the new mount sits on the topmost mount of /proc.
+parent_id=\$(awk -v mp="\${mp_esc%/sys/fs/binfmt_misc}" '\$5 == mp { p = \$1 } END { print (p == "" ? 20 : p) }' "$case_dir/mountinfo")
+printf '%s %s 0:38 / %s rw,relatime - binfmt_misc binfmt_misc rw\n' "\$next_id" "\$parent_id" "\$mp_esc" >>"$case_dir/mountinfo"
 EOF
 
   chmod +x "$case_dir/bin/statfs" "$case_dir/bin/umount" "$case_dir/bin/mount"
@@ -357,11 +359,12 @@ cat >>"$tmp/proc_proc_overmount_with_child/mountinfo" <<EOF
 60 20 0:21 / $proc_esc rw - proc proc rw
 61 60 0:38 / $binfmt_esc rw - binfmt_misc binfmt_misc rw
 EOF
+# A sandbox mounts its own procfs over the one of the VM init: the topmost
+# procfs is the one its processes see, and unmounting it would leave a /proc
+# from another PID namespace. It is kept with its binfmt_misc.
 run_clear_expect_ok proc_proc_overmount_with_child
-expected_proc_child=$(printf '0:%s\n0:%s' \
-  "$tmp/proc_proc_overmount_with_child/proc/sys/fs/binfmt_misc" \
-  "$tmp/proc_proc_overmount_with_child/proc")
-[ "$(cat "$tmp/proc_proc_overmount_with_child/umount.log")" = "$expected_proc_child" ] || fail "proc_proc_overmount_with_child: wrong order: $(cat "$tmp/proc_proc_overmount_with_child/umount.log")"
+[ ! -s "$tmp/proc_proc_overmount_with_child/umount.log" ] || fail "proc_proc_overmount_with_child: the visible procfs was unmounted: $(cat "$tmp/proc_proc_overmount_with_child/umount.log")"
+[ ! -s "$tmp/proc_proc_overmount_with_child/mount.log" ] || fail "proc_proc_overmount_with_child: unexpected mount call"
 [ "$(cat "$tmp/proc_proc_overmount_with_child/proc/sys/fs/binfmt_misc/status")" = "-1" ] || fail "proc_proc_overmount_with_child: expected -1"
 
 make_fixture proc_overmount_hiding_decoy
@@ -371,11 +374,11 @@ cat >>"$tmp/proc_overmount_hiding_decoy/mountinfo" <<EOF
 51 50 0:98 /decoy $binfmt_esc/status rw - tmpfs tmpfs rw
 60 20 0:21 / $proc_esc rw - proc proc rw
 EOF
+# The decoy sits under the covered procfs, out of reach: it is left alone and
+# a binfmt_misc is mounted on the topmost procfs, the one processes see.
 run_clear_expect_ok proc_overmount_hiding_decoy
-expected_proc_hidden=$(printf '0:%s\n0:%s/status' \
-  "$tmp/proc_overmount_hiding_decoy/proc" \
-  "$tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc")
-[ "$(cat "$tmp/proc_overmount_hiding_decoy/umount.log")" = "$expected_proc_hidden" ] || fail "proc_overmount_hiding_decoy: wrong order: $(cat "$tmp/proc_overmount_hiding_decoy/umount.log")"
+[ ! -s "$tmp/proc_overmount_hiding_decoy/umount.log" ] || fail "proc_overmount_hiding_decoy: the visible procfs was unmounted: $(cat "$tmp/proc_overmount_hiding_decoy/umount.log")"
+[ "$(cat "$tmp/proc_overmount_hiding_decoy/mount.log")" = "-t binfmt_misc binfmt_misc $tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc" ] || fail "proc_overmount_hiding_decoy: expected a binfmt_misc on the topmost procfs"
 [ "$(cat "$tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc/status")" = "-1" ] || fail "proc_overmount_hiding_decoy: expected -1"
 
 make_fixture decoy_under_binfmt_same_parent
