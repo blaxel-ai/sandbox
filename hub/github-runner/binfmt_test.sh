@@ -367,6 +367,20 @@ run_clear_expect_ok proc_proc_overmount_with_child
 [ ! -s "$tmp/proc_proc_overmount_with_child/mount.log" ] || fail "proc_proc_overmount_with_child: unexpected mount call"
 [ "$(cat "$tmp/proc_proc_overmount_with_child/proc/sys/fs/binfmt_misc/status")" = "-1" ] || fail "proc_proc_overmount_with_child: expected -1"
 
+# The stack comes from the parent links, not the order mountinfo lists the
+# mounts in: the sandbox procfs is kept even when it is listed first.
+make_fixture proc_stack_listed_out_of_order
+proc_esc=$(escape_mountinfo "$tmp/proc_stack_listed_out_of_order/proc")
+binfmt_esc=$(escape_mountinfo "$tmp/proc_stack_listed_out_of_order/proc/sys/fs/binfmt_misc")
+cat >"$tmp/proc_stack_listed_out_of_order/mountinfo" <<EOF
+60 20 0:22 / $proc_esc rw - proc proc rw
+61 60 0:38 / $binfmt_esc rw - binfmt_misc binfmt_misc rw
+20 1 0:21 / $proc_esc rw - proc proc rw
+EOF
+run_clear_expect_ok proc_stack_listed_out_of_order
+[ ! -s "$tmp/proc_stack_listed_out_of_order/umount.log" ] || fail "proc_stack_listed_out_of_order: the visible procfs was unmounted: $(cat "$tmp/proc_stack_listed_out_of_order/umount.log")"
+[ ! -s "$tmp/proc_stack_listed_out_of_order/mount.log" ] || fail "proc_stack_listed_out_of_order: unexpected mount call"
+
 make_fixture proc_overmount_hiding_decoy
 proc_esc=$(escape_mountinfo "$tmp/proc_overmount_hiding_decoy/proc")
 binfmt_esc=$(escape_mountinfo "$tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc")
