@@ -166,37 +166,67 @@ inspect_mountinfo() {
           exit 0
         }
 
-        # The procfs this process sees is the topmost one on proc_dir. A
-        # sandbox mounts its own procfs over the one of the VM init, so the
-        # first procfs on proc_dir can belong to another PID namespace:
-        # unmounting the one above it would leave every process with a /proc
-        # that does not list it. Mounts at proc_dir below the topmost procfs,
-        # and everything under them, are covered and out of reach: drop them.
-        base_pos = 0
+        # Mounts on proc_dir form a stack through their parent links: a mount
+        # placed on proc_dir has the mount it covers there as its parent, in
+        # whatever order mountinfo lists them. The one no other proc_dir mount
+        # sits on is the top. A sandbox mounts its own procfs over the one of
+        # the VM init, so the procfs processes see is the topmost full procfs
+        # of that stack, not the first one listed: unmounting it would leave
+        # every process with a /proc that does not list it.
         for (i = 1; i <= nrec; i++) {
-          id = ids[i]
-          if (mps[id] == proc_dir && fstypes[id] == "proc" && roots[id] == "/") {
-            base_pos = i
+          if (mps[ids[i]] == proc_dir) {
+            at[ids[i]] = 1
           }
         }
-        if (base_pos == 0) {
+        for (id in at) {
+          if (parents[id] in at) {
+            under[parents[id]] = 1
+          }
+        }
+        top = ""
+        tops = 0
+        for (id in at) {
+          if (!(id in under)) {
+            top = id
+            tops++
+          }
+        }
+        if (tops != 1) {
           print "ERROR:procfs mount missing or replaced"
           exit 0
         }
-        for (i = 1; i < base_pos; i++) {
-          if (mps[ids[i]] == proc_dir) {
-            hidden[ids[i]] = 1
+        # Walk down from the top to the first full procfs: mounts above it
+        # are removed; mounts below it, and everything under them, are
+        # covered and out of reach, so they are left out.
+        base_proc_id = ""
+        cur = top
+        steps = 0
+        while ((cur in at) && steps <= nrec) {
+          if (fstypes[cur] == "proc" && roots[cur] == "/") {
+            base_proc_id = cur
+            break
+          }
+          above[cur] = 1
+          cur = parents[cur]
+          steps++
+        }
+        if (base_proc_id == "") {
+          print "ERROR:procfs mount missing or replaced"
+          exit 0
+        }
+        for (id in at) {
+          if (id != base_proc_id && !(id in above)) {
+            hidden[id] = 1
           }
         }
-        # A mount is hidden when its parent is. Mounts stacked on proc_dir
-        # from the topmost procfs up are children of the procfs they cover,
-        # yet visible. Repeat until stable: mountinfo is not always in order.
+        # A mount is hidden when its parent is, except the stack from the
+        # base procfs up. Repeat until stable: mountinfo is not always in order.
         changed = 1
         while (changed) {
           changed = 0
           for (i = 1; i <= nrec; i++) {
             id = ids[i]
-            if ((id in hidden) || (mps[id] == proc_dir && i >= base_pos)) continue
+            if ((id in hidden) || id == base_proc_id || (id in above)) continue
             if (parents[id] in hidden) {
               hidden[id] = 1
               changed = 1
@@ -213,31 +243,14 @@ inspect_mountinfo() {
         }
         nrec = kept
 
-        base_proc_id = ""
-        first_proc_seen = 0
         for (i = 1; i <= nrec; i++) {
           id = ids[i]
           mp = mps[id]
-          if (mp == proc_dir) {
-            if (!first_proc_seen) {
-              first_proc_seen = 1
-              if (fstypes[id] == "proc" && roots[id] == "/") {
-                base_proc_id = id
-              } else {
-                print "ERROR:procfs mount missing or replaced"
-                exit 0
-              }
-            } else {
-              unwanted[id] = 1
-            }
+          if (id in above) {
+            unwanted[id] = 1
           } else if (mp == sys_dir || mp == fs_dir || index(mp, target_prefix) == 1) {
             unwanted[id] = 1
           }
-        }
-
-        if (base_proc_id == "") {
-          print "ERROR:procfs mount missing or replaced"
-          exit 0
         }
 
         propagate_unwanted()
