@@ -836,18 +836,21 @@ EOF
   set -e
 }
 
+expected_js_order=$(printf 'stop\nclear')
+
 run_job_started_case js_stop_fails 1 0
-[ "$js_rc" -ne 0 ] || fail "js_stop_fails: expected non-zero exit"
-[ "$(cat "$tmp/js_stop_fails/order.log")" = "stop" ] || fail "js_stop_fails: clear-binfmt-misc must not run after stop failure"
-[ ! -e "$tmp/js_stop_fails/runner/.trusted" ] || fail "js_stop_fails: .trusted was not removed on refusal"
-grep -Fq '::error::Failed to stop leftover processes before starting this job.' "$tmp/js_stop_fails/out" || fail "js_stop_fails: missing refusal error"
+[ "$js_rc" -eq 0 ] || fail "js_stop_fails: expected exit 0, got $js_rc (out=$(cat "$tmp/js_stop_fails/out"), err=$(cat "$tmp/js_stop_fails/err"))"
+[ "$(cat "$tmp/js_stop_fails/order.log")" = "$expected_js_order" ] || fail "js_stop_fails: wrong call order: $(cat "$tmp/js_stop_fails/order.log")"
+[ -e "$tmp/js_stop_fails/runner/.trusted" ] || fail "js_stop_fails: .trusted was removed although the job was not refused"
+grep -Fq 'Could not stop leftover processes before this job: continuing.' "$tmp/js_stop_fails/err" || fail "js_stop_fails: missing warning"
+! grep -Fq '::error::' "$tmp/js_stop_fails/out" || fail "js_stop_fails: the job must not be refused"
 
 run_job_started_case js_clear_fails 0 1
-[ "$js_rc" -ne 0 ] || fail "js_clear_fails: expected non-zero exit"
-expected_js_order=$(printf 'stop\nclear')
+[ "$js_rc" -eq 0 ] || fail "js_clear_fails: expected exit 0, got $js_rc (out=$(cat "$tmp/js_clear_fails/out"), err=$(cat "$tmp/js_clear_fails/err"))"
 [ "$(cat "$tmp/js_clear_fails/order.log")" = "$expected_js_order" ] || fail "js_clear_fails: wrong call order: $(cat "$tmp/js_clear_fails/order.log")"
-[ ! -e "$tmp/js_clear_fails/runner/.trusted" ] || fail "js_clear_fails: .trusted was not removed on refusal"
-grep -Fq '::error::Failed to reset binfmt_misc before starting this job.' "$tmp/js_clear_fails/out" || fail "js_clear_fails: missing refusal error"
+[ -e "$tmp/js_clear_fails/runner/.trusted" ] || fail "js_clear_fails: .trusted was removed although the job was not refused"
+grep -Fq 'Could not reset binfmt_misc before this job: continuing.' "$tmp/js_clear_fails/err" || fail "js_clear_fails: missing warning"
+! grep -Fq '::error::' "$tmp/js_clear_fails/out" || fail "js_clear_fails: the job must not be refused"
 
 run_job_started_case js_both_ok 0 0
 [ "$js_rc" -eq 0 ] || fail "js_both_ok: expected exit 0, got $js_rc (out=$(cat "$tmp/js_both_ok/out"), err=$(cat "$tmp/js_both_ok/err"))"
