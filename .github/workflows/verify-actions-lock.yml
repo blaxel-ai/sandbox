@@ -35,4 +35,15 @@ jobs:
           chmod +x "$bin"
 
       - name: Verify
-        run: '"$RUNNER_TEMP/gh-actions-lock" --verify'
+        run: |
+          findings="$RUNNER_TEMP/findings.json"
+          status=0
+          "$RUNNER_TEMP/gh-actions-lock" --verify --json=findings > "$findings" || status=$?
+          jq -r '.findings[]? | "\(.severity): \(.workflow // "-"): \(.category): \(.detail)"' "$findings" || true
+          # --verify only reports a lockfile entry for a deleted workflow as
+          # info and still passes; treat it as a failure too.
+          if jq -e 'any(.findings[]?; .category == "stale-workflow")' "$findings" > /dev/null 2>&1; then
+            echo "::error::actions.lock still lists a deleted workflow. Run gh actions-lock and commit the lockfile."
+            status=1
+          fi
+          exit "$status"
