@@ -36,6 +36,8 @@ workflows:
     '.github/workflows/test.yaml':
         - 'actions/checkout@v4.4.0'
         - 'actions/setup-go@v5.6.0'
+    '.github/workflows/verify-actions-lock.yml':
+        - 'actions/checkout@v4.4.0'
 dependencies:
     'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7':
         ref: 'v5.0.4'

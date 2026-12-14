@@ -1,0 +1,38 @@
+name: Verify actions lockfile
+
+# Fails a PR when the `uses:` lines in .github/ and
+# .github/workflows/actions.lock disagree, or a locked commit no longer
+# matches its tag upstream. Fix: run `gh actions-lock` and commit the lockfile
+# (install: `gh extension install github/gh-actions-lock`).
+on:
+  pull_request:
+    paths:
+      - '.github/**'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify actions lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Immutable release; the binary is also checked against its sha256.
+      GH_ACTIONS_LOCK_VERSION: v0.5.1
+      GH_ACTIONS_LOCK_SHA256: 94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install gh-actions-lock
+        run: |
+          bin="$RUNNER_TEMP/gh-actions-lock"
+          gh release download "$GH_ACTIONS_LOCK_VERSION" --repo github/gh-actions-lock --pattern linux-amd64 --output "$bin"
+          echo "$GH_ACTIONS_LOCK_SHA256  $bin" | sha256sum --check --strict -
+          chmod +x "$bin"
+
+      - name: Verify
+        run: '"$RUNNER_TEMP/gh-actions-lock" --verify'

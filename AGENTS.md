@@ -34,3 +34,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how the repo is organized and built.
 - You need write access to the repo. Only the labeled commit is deployed: after a new push, add the label again.
 - A PR that changes `.github/workflows/` cannot be deployed this way. Merge it into `develop` by hand.
 - Never push directly to `main`.
+
+## Workflow actions
+
+- After adding a workflow or changing a `uses:` line in `.github/`, run `gh actions-lock` (install: `gh extension install github/gh-actions-lock`) and commit `.github/workflows/actions.lock`. The `Verify actions lockfile` check fails the PR otherwise.
