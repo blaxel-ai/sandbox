@@ -42,8 +42,8 @@ yq eval '.components.schemas.ProcessExitedEvent = {
     "command": {"type": "string", "example": "npm run build"},
     "exitCode": {"type": "integer", "example": 0},
     "status": {"type": "string", "enum": ["completed", "failed", "killed", "stopped"], "description": "Final status of the process", "example": "completed"},
-    "startedAt": {"type": "string", "format": "date-time", "description": "Start time (RFC 3339)", "example": "2026-01-01T12:00:00Z"},
-    "completedAt": {"type": "string", "format": "date-time", "nullable": true, "description": "End time (RFC 3339)", "example": "2026-01-01T12:00:05Z"},
+    "startedAt": {"type": "string", "description": "Start time (RFC 3339)", "example": "2026-01-01T12:00:00Z"},
+    "completedAt": {"type": "string", "nullable": true, "description": "End time (RFC 3339)", "example": "2026-01-01T12:00:05Z"},
     "timestamp": {"type": "integer", "format": "int64", "description": "Send time in Unix seconds, same value as the X-Blaxel-Timestamp header", "example": 1767268805}
   }
 }' -i openapi.yml
