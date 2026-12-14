@@ -239,7 +239,9 @@ mp_esc=\$(printf '%s' "\$4" | awk '
   }
 ')
 next_id=\$(awk 'BEGIN { max = 100 } { if ((\$1 + 0) > max) max = \$1 + 0 } END { print max + 1 }' "$case_dir/mountinfo")
-printf '%s 20 0:38 / %s rw,relatime - binfmt_misc binfmt_misc rw\n' "\$next_id" "\$mp_esc" >>"$case_dir/mountinfo"
+# Like the kernel: the new mount sits on the topmost mount of /proc.
+parent_id=\$(awk -v mp="\${mp_esc%/sys/fs/binfmt_misc}" '\$5 == mp { p = \$1 } END { print (p == "" ? 20 : p) }' "$case_dir/mountinfo")
+printf '%s %s 0:38 / %s rw,relatime - binfmt_misc binfmt_misc rw\n' "\$next_id" "\$parent_id" "\$mp_esc" >>"$case_dir/mountinfo"
 EOF
 
   chmod +x "$case_dir/bin/statfs" "$case_dir/bin/umount" "$case_dir/bin/mount"
@@ -357,12 +359,27 @@ cat >>"$tmp/proc_proc_overmount_with_child/mountinfo" <<EOF
 60 20 0:21 / $proc_esc rw - proc proc rw
 61 60 0:38 / $binfmt_esc rw - binfmt_misc binfmt_misc rw
 EOF
+# A sandbox mounts its own procfs over the one of the VM init: the topmost
+# procfs is the one its processes see, and unmounting it would leave a /proc
+# from another PID namespace. It is kept with its binfmt_misc.
 run_clear_expect_ok proc_proc_overmount_with_child
-expected_proc_child=$(printf '0:%s\n0:%s' \
-  "$tmp/proc_proc_overmount_with_child/proc/sys/fs/binfmt_misc" \
-  "$tmp/proc_proc_overmount_with_child/proc")
-[ "$(cat "$tmp/proc_proc_overmount_with_child/umount.log")" = "$expected_proc_child" ] || fail "proc_proc_overmount_with_child: wrong order: $(cat "$tmp/proc_proc_overmount_with_child/umount.log")"
+[ ! -s "$tmp/proc_proc_overmount_with_child/umount.log" ] || fail "proc_proc_overmount_with_child: the visible procfs was unmounted: $(cat "$tmp/proc_proc_overmount_with_child/umount.log")"
+[ ! -s "$tmp/proc_proc_overmount_with_child/mount.log" ] || fail "proc_proc_overmount_with_child: unexpected mount call"
 [ "$(cat "$tmp/proc_proc_overmount_with_child/proc/sys/fs/binfmt_misc/status")" = "-1" ] || fail "proc_proc_overmount_with_child: expected -1"
+
+# The stack comes from the parent links, not the order mountinfo lists the
+# mounts in: the sandbox procfs is kept even when it is listed first.
+make_fixture proc_stack_listed_out_of_order
+proc_esc=$(escape_mountinfo "$tmp/proc_stack_listed_out_of_order/proc")
+binfmt_esc=$(escape_mountinfo "$tmp/proc_stack_listed_out_of_order/proc/sys/fs/binfmt_misc")
+cat >"$tmp/proc_stack_listed_out_of_order/mountinfo" <<EOF
+60 20 0:22 / $proc_esc rw - proc proc rw
+61 60 0:38 / $binfmt_esc rw - binfmt_misc binfmt_misc rw
+20 1 0:21 / $proc_esc rw - proc proc rw
+EOF
+run_clear_expect_ok proc_stack_listed_out_of_order
+[ ! -s "$tmp/proc_stack_listed_out_of_order/umount.log" ] || fail "proc_stack_listed_out_of_order: the visible procfs was unmounted: $(cat "$tmp/proc_stack_listed_out_of_order/umount.log")"
+[ ! -s "$tmp/proc_stack_listed_out_of_order/mount.log" ] || fail "proc_stack_listed_out_of_order: unexpected mount call"
 
 make_fixture proc_overmount_hiding_decoy
 proc_esc=$(escape_mountinfo "$tmp/proc_overmount_hiding_decoy/proc")
@@ -371,11 +388,11 @@ cat >>"$tmp/proc_overmount_hiding_decoy/mountinfo" <<EOF
 51 50 0:98 /decoy $binfmt_esc/status rw - tmpfs tmpfs rw
 60 20 0:21 / $proc_esc rw - proc proc rw
 EOF
+# The decoy sits under the covered procfs, out of reach: it is left alone and
+# a binfmt_misc is mounted on the topmost procfs, the one processes see.
 run_clear_expect_ok proc_overmount_hiding_decoy
-expected_proc_hidden=$(printf '0:%s\n0:%s/status' \
-  "$tmp/proc_overmount_hiding_decoy/proc" \
-  "$tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc")
-[ "$(cat "$tmp/proc_overmount_hiding_decoy/umount.log")" = "$expected_proc_hidden" ] || fail "proc_overmount_hiding_decoy: wrong order: $(cat "$tmp/proc_overmount_hiding_decoy/umount.log")"
+[ ! -s "$tmp/proc_overmount_hiding_decoy/umount.log" ] || fail "proc_overmount_hiding_decoy: the visible procfs was unmounted: $(cat "$tmp/proc_overmount_hiding_decoy/umount.log")"
+[ "$(cat "$tmp/proc_overmount_hiding_decoy/mount.log")" = "-t binfmt_misc binfmt_misc $tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc" ] || fail "proc_overmount_hiding_decoy: expected a binfmt_misc on the topmost procfs"
 [ "$(cat "$tmp/proc_overmount_hiding_decoy/proc/sys/fs/binfmt_misc/status")" = "-1" ] || fail "proc_overmount_hiding_decoy: expected -1"
 
 make_fixture decoy_under_binfmt_same_parent
@@ -836,18 +853,21 @@ EOF
   set -e
 }
 
+expected_js_order=$(printf 'stop\nclear')
+
 run_job_started_case js_stop_fails 1 0
-[ "$js_rc" -ne 0 ] || fail "js_stop_fails: expected non-zero exit"
-[ "$(cat "$tmp/js_stop_fails/order.log")" = "stop" ] || fail "js_stop_fails: clear-binfmt-misc must not run after stop failure"
-[ ! -e "$tmp/js_stop_fails/runner/.trusted" ] || fail "js_stop_fails: .trusted was not removed on refusal"
-grep -Fq '::error::Failed to stop leftover processes before starting this job.' "$tmp/js_stop_fails/out" || fail "js_stop_fails: missing refusal error"
+[ "$js_rc" -eq 0 ] || fail "js_stop_fails: expected exit 0, got $js_rc (out=$(cat "$tmp/js_stop_fails/out"), err=$(cat "$tmp/js_stop_fails/err"))"
+[ "$(cat "$tmp/js_stop_fails/order.log")" = "$expected_js_order" ] || fail "js_stop_fails: wrong call order: $(cat "$tmp/js_stop_fails/order.log")"
+[ -e "$tmp/js_stop_fails/runner/.trusted" ] || fail "js_stop_fails: .trusted was removed although the job was not refused"
+grep -Fq 'Could not stop leftover processes before this job: continuing.' "$tmp/js_stop_fails/err" || fail "js_stop_fails: missing warning"
+! grep -Fq '::error::' "$tmp/js_stop_fails/out" || fail "js_stop_fails: the job must not be refused"
 
 run_job_started_case js_clear_fails 0 1
-[ "$js_rc" -ne 0 ] || fail "js_clear_fails: expected non-zero exit"
-expected_js_order=$(printf 'stop\nclear')
+[ "$js_rc" -eq 0 ] || fail "js_clear_fails: expected exit 0, got $js_rc (out=$(cat "$tmp/js_clear_fails/out"), err=$(cat "$tmp/js_clear_fails/err"))"
 [ "$(cat "$tmp/js_clear_fails/order.log")" = "$expected_js_order" ] || fail "js_clear_fails: wrong call order: $(cat "$tmp/js_clear_fails/order.log")"
-[ ! -e "$tmp/js_clear_fails/runner/.trusted" ] || fail "js_clear_fails: .trusted was not removed on refusal"
-grep -Fq '::error::Failed to reset binfmt_misc before starting this job.' "$tmp/js_clear_fails/out" || fail "js_clear_fails: missing refusal error"
+[ -e "$tmp/js_clear_fails/runner/.trusted" ] || fail "js_clear_fails: .trusted was removed although the job was not refused"
+grep -Fq 'Could not reset binfmt_misc before this job: continuing.' "$tmp/js_clear_fails/err" || fail "js_clear_fails: missing warning"
+! grep -Fq '::error::' "$tmp/js_clear_fails/out" || fail "js_clear_fails: the job must not be refused"
 
 run_job_started_case js_both_ok 0 0
 [ "$js_rc" -eq 0 ] || fail "js_both_ok: expected exit 0, got $js_rc (out=$(cat "$tmp/js_both_ok/out"), err=$(cat "$tmp/js_both_ok/err"))"
