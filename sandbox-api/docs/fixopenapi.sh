@@ -47,3 +47,8 @@ yq eval '.components.schemas.ProcessExitedEvent = {
     "timestamp": {"type": "integer", "format": "int64", "description": "Send time in Unix seconds, same value as the X-Blaxel-Timestamp header", "example": 1767268805}
   }
 }' -i openapi.yml
+
+# swag sorts properties by name, and generated SDK constructors (Python attrs)
+# take optional fields positionally in that order. Keep the callback fields
+# last so they do not shift the position of existing ones such as env.
+yq eval '.components.schemas.ProcessRequest.properties |= (with_entries(select(.key | test("^callback") | not)) * with_entries(select(.key | test("^callback"))))' -i openapi.yml
