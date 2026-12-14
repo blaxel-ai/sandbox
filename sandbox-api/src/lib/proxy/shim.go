@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -84,11 +85,31 @@ func parseUpstream(t envTemplate) (upstreamProxy, error) {
 // upstream forward proxy, reading the identity token from disk at request time
 // so that the credential is never captured in any process's environment.
 type shim struct {
-	up upstreamProxy
+	// up is swapped when an environment reload brings a new upstream; each
+	// request reads it once.
+	up atomic.Pointer[upstreamProxy]
 
-	mu       sync.Mutex
-	cached   string
-	cachedAt time.Time
+	mu         sync.Mutex
+	cached     string
+	cachedFile string
+	cachedAt   time.Time
+}
+
+func newShim(up upstreamProxy) *shim {
+	s := &shim{}
+	s.up.Store(&up)
+	return s
+}
+
+// upstream returns the upstream proxy requests are forwarded to.
+func (s *shim) upstream() upstreamProxy {
+	return *s.up.Load()
+}
+
+// setUpstream points later requests at another upstream proxy. Tunnels
+// already open stay on the previous one.
+func (s *shim) setUpstream(up upstreamProxy) {
+	s.up.Store(&up)
 }
 
 func shimPort() int {
@@ -240,9 +261,10 @@ func (s *shim) connect(host string, reloadToken bool) (net.Conn, *bufio.Reader, 
 		return nil, nil, nil, err
 	}
 
-	conn, err := s.dialUpstream()
+	up := s.upstream()
+	conn, err := dialUpstream(up)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("upstream %s unreachable: %w", s.up.Addr, err)
+		return nil, nil, nil, fmt.Errorf("upstream %s unreachable: %w", up.Addr, err)
 	}
 
 	req := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\nProxy-Connection: Keep-Alive\r\n\r\n",
@@ -320,9 +342,10 @@ func (s *shim) forward(r *http.Request, reloadToken bool) (net.Conn, *http.Respo
 		return nil, nil, err
 	}
 
-	conn, err := s.dialUpstream()
+	up := s.upstream()
+	conn, err := dialUpstream(up)
 	if err != nil {
-		return nil, nil, fmt.Errorf("upstream %s unreachable: %w", s.up.Addr, err)
+		return nil, nil, fmt.Errorf("upstream %s unreachable: %w", up.Addr, err)
 	}
 
 	outReq := r.Clone(r.Context())
@@ -346,18 +369,18 @@ func (s *shim) forward(r *http.Request, reloadToken bool) (net.Conn, *http.Respo
 	return conn, resp, nil
 }
 
-func (s *shim) dialUpstream() (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", s.up.Addr, upstreamTimeout)
+func dialUpstream(up upstreamProxy) (net.Conn, error) {
+	conn, err := net.DialTimeout("tcp", up.Addr, upstreamTimeout)
 	if err != nil {
 		return nil, err
 	}
-	if !s.up.TLS {
+	if !up.TLS {
 		return conn, nil
 	}
 
-	host, _, splitErr := net.SplitHostPort(s.up.Addr)
+	host, _, splitErr := net.SplitHostPort(up.Addr)
 	if splitErr != nil {
-		host = s.up.Addr
+		host = up.Addr
 	}
 	tlsConn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	if err := tlsConn.Handshake(); err != nil {
@@ -369,13 +392,14 @@ func (s *shim) dialUpstream() (net.Conn, error) {
 
 // authorization builds the Proxy-Authorization header from the token on disk.
 func (s *shim) authorization(reloadToken bool) (string, error) {
-	token, err := s.readToken(reloadToken)
+	up := s.upstream()
+	token, err := s.readToken(up.TokenFile, reloadToken)
 	if err != nil {
 		return "", err
 	}
 
-	credentials := s.up.Username + ":" + token
-	if s.up.TokenInUser {
+	credentials := up.Username + ":" + token
+	if up.TokenInUser {
 		credentials = token + ":"
 	}
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(credentials)), nil
@@ -384,29 +408,34 @@ func (s *shim) authorization(reloadToken bool) (string, error) {
 // readToken returns the identity token, re-reading the file unless a very
 // recent read is cached. reload forces a read, which is how a 407 is recovered
 // from. The workload identity provider rewrites the file in place, so a read
-// can catch it empty; the last value read is kept for that case.
-func (s *shim) readToken(reload bool) (string, error) {
+// can catch it empty; the last value read from the same file is kept for that
+// case.
+func (s *shim) readToken(file string, reload bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.cachedFile != file {
+		s.cached = ""
+	}
 	if !reload && s.cached != "" && time.Since(s.cachedAt) < tokenCacheTTL {
 		return s.cached, nil
 	}
 
-	data, err := os.ReadFile(s.up.TokenFile)
+	data, err := os.ReadFile(file)
 	token := strings.TrimSpace(string(data))
 	if err != nil || token == "" {
 		if s.cached != "" {
-			logrus.Warnf("proxy: token file %s unreadable or empty, reusing the previous token", s.up.TokenFile)
+			logrus.Warnf("proxy: token file %s unreadable or empty, reusing the previous token", file)
 			return s.cached, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("read %s: %w", s.up.TokenFile, err)
+			return "", fmt.Errorf("read %s: %w", file, err)
 		}
-		return "", fmt.Errorf("token file %s is empty", s.up.TokenFile)
+		return "", fmt.Errorf("token file %s is empty", file)
 	}
 
 	s.cached = token
+	s.cachedFile = file
 	s.cachedAt = time.Now()
 	return token, nil
 }
