@@ -4,8 +4,9 @@ name: Verify actions lockfile
 # (ENG-35475). It runs in the target repo, on that repo's pull request.
 #
 # Fails when the `uses:` lines in .github/ and .github/workflows/actions.lock
-# disagree, when a locked commit no longer matches its tag upstream, or when
-# the lockfile still lists a deleted workflow.
+# disagree, when a locked commit no longer matches its tag upstream, when the
+# lockfile still lists a deleted workflow, or when the lockfile is deleted or
+# missing while workflows use actions.
 # Fix: in the repo, run `gh actions-lock` and commit the lockfile
 # (install: `gh extension install github/gh-actions-lock`).
 #
@@ -26,6 +27,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # The target branch before this change, to catch a deleted lockfile.
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
       # Immutable release; the binary is also checked against its sha256.
       GH_ACTIONS_LOCK_VERSION: v0.5.1
       GH_ACTIONS_LOCK_SHA256: 94009f287cfcc046ff371824824c203a8a44c981ca2dac344052744897c29c3a
@@ -52,7 +55,17 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/repo"
           if [ ! -f .github/workflows/actions.lock ]; then
-            echo "::notice::No .github/workflows/actions.lock in this repo, nothing to verify."
+            # Fail closed: without a lockfile, a `uses:` line runs whatever its
+            # tag points to, and deleting the lockfile must not pass the check.
+            if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/actions.lock?ref=$BASE_SHA" --silent 2> /dev/null; then
+              echo "::error::This change deletes .github/workflows/actions.lock. Restore it, or run gh actions-lock and commit it."
+              exit 1
+            fi
+            if grep -rqE --include='*.yml' --include='*.yaml' '(^|[[:space:]-])uses:' .github; then
+              echo "::error::Workflows under .github use actions but there is no .github/workflows/actions.lock. Run gh actions-lock and commit it."
+              exit 1
+            fi
+            echo "::notice::No lockfile and no uses: lines under .github, nothing to verify."
             exit 0
           fi
           findings="$RUNNER_TEMP/findings.json"
