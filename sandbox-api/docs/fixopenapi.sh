@@ -30,8 +30,11 @@ done
 # The process.exited webhook body is sent by sandbox-api, not returned by a
 # route, so swag never emits it. Declare it here so the SDKs generate its type.
 # TestExitEventMatchesSpec keeps it in sync with exitEvent in process/callback.go.
+# x-webhook marks it as a webhook body, so generators that prune schemas no
+# route references keep it.
 yq eval '.components.schemas.ProcessExitedEvent = {
   "type": "object",
+  "x-webhook": "process.exited",
   "description": "Body of the process.exited webhook, POSTed to the callbackUrl of POST /process when the process ends for good (not on auto-restart). Headers: X-Blaxel-Signature is sha256=<hex HMAC-SHA256 of the raw body, keyed with callbackSecret>, X-Blaxel-Timestamp is the send time in Unix seconds. Verify the signature on the raw body before parsing it.",
   "required": ["type", "pid", "name", "command", "exitCode", "status", "startedAt", "completedAt", "timestamp"],
   "properties": {
