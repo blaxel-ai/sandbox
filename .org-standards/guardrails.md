@@ -11,8 +11,13 @@ These rules apply to every agent and every human working in a blaxel-ai reposito
 ## Secrets and data
 
 - Never commit secrets, tokens, keys or `.env` files. Read secrets from the environment or the secret manager.
-- Never print secrets or customer data in logs, errors, PRs or chat.
+- Never print secrets or customer data (emails, workspace or sandbox names, hostnames, headers, tokens) in logs, errors, PRs or chat. Log opaque IDs, and strip newlines from user input before logging it.
+- Never forward platform credentials (Blaxel API keys, JWTs, proxy tokens, webhook secrets) to customer workloads, other tenants or API responses. Strip them at the boundary, verify the TLS peer before sending a token, and keep secrets out of `repr`/`str`.
 - Never read `.env` or `.env.*` files unless a human asks for that exact file.
+
+## Dev environment
+
+- To test a PR on dev in a repo with `.github/workflows/deploy-to-dev.yml`, add the `deploy-to-dev` label instead of merging into `develop` by hand. How it works and when it can't: `.org-standards/deploy-to-dev.md`.
 
 ## Changes
 
@@ -20,3 +25,8 @@ These rules apply to every agent and every human working in a blaxel-ai reposito
 - Never force-push a shared branch or rewrite its history.
 - Never run destructive commands (dropping data, deleting cloud resources, `git reset --hard` on shared work) without a human's explicit go-ahead.
 - Never add a dependency without checking it is maintained and needed.
+- Every fix ships a regression test that CI actually runs: add new packages to the test list, give Linux-only tests a build tag, and do not stub the code under test.
+- Docs and README examples run as written: handle the error path, state version requirements, use the real API names.
+- A version bump updates `CHANGELOG` (every released version, with upgrade notes) and the lockfile in the same PR.
+- `AGENTS.md` is the only place for agent rules: `CLAUDE.md` is a real file that imports it with `@AGENTS.md` (not a symlink), there are no Cursor- or Claude-only rule files, and `AGENTS.md` stays under 32 KiB so Codex reads all of it.
+- When a repo has `.github/workflows/actions.lock` and you add a workflow or change a `uses:` line, run `gh actions-lock` (install: `gh extension install github/gh-actions-lock`) and commit the lockfile.
