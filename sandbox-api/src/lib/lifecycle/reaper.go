@@ -5,8 +5,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // sandbox-api is PID 1 of the sandbox, so every process whose parent exits is
@@ -91,26 +93,66 @@ func ReapOrphans() {
 	go func() {
 		for {
 			reapOrphans()
-			<-sigs
+			select {
+			case <-sigs:
+			case <-time.After(reapSweep):
+			}
+			// SIGCHLDs arriving meanwhile coalesce into the one pending signal.
+			time.Sleep(reapInterval)
 		}
 	}()
 }
 
-func reapOrphans() {
-	// Scan without the lock: a zombie keeps its PID until collected, so the
-	// candidates are still the same processes when the lock is taken, and an
-	// empty scan - the usual case - costs starters nothing.
+// reapInterval caps how often the reaper runs, so its cost does not grow with
+// the exit rate; reapSweep catches a child the children list missed.
+const (
+	reapInterval = 100 * time.Millisecond
+	reapSweep    = 10 * time.Second
+)
+
+// childrenFile is the per-thread list of children (CONFIG_PROC_CHILDREN).
+var childrenFile = "children"
+
+// candidatePIDs lists our children, which is where orphans are reparented. A
+// kernel without the children list gets every PID instead.
+func candidatePIDs() []int {
+	var pids []int
+	listed := false
+	if tasks, err := os.ReadDir(procDir + "/self/task"); err == nil {
+		for _, task := range tasks {
+			data, err := os.ReadFile(procDir + "/self/task/" + task.Name() + "/" + childrenFile)
+			if err != nil {
+				continue
+			}
+			listed = true
+			for _, field := range strings.Fields(string(data)) {
+				if pid, err := strconv.Atoi(field); err == nil {
+					pids = append(pids, pid)
+				}
+			}
+		}
+	}
+	if listed {
+		return pids
+	}
 	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return
+		return nil
 	}
-	var zombies []int
 	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || registered(pid) {
-			continue
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			pids = append(pids, pid)
 		}
-		if isOrphanZombie(pid) {
+	}
+	return pids
+}
+
+func reapOrphans() {
+	// Scan without the lock: a zombie keeps its PID until collected, so the
+	// candidates are still the same processes when the lock is taken.
+	var zombies []int
+	for _, pid := range candidatePIDs() {
+		if !registered(pid) && isOrphanZombie(pid) {
 			zombies = append(zombies, pid)
 		}
 	}
