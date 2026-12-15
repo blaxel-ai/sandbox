@@ -12,51 +12,13 @@ base=/runner
 [ -d "$base" ] || base=/tmp/runner
 home=/root
 
-parent_of() {
-  awk '/^PPid:/ { print $2; exit }' "/proc/$1/status" 2>/dev/null || true
-}
-
-started_by() {
-  found=$(cat "$1" 2>/dev/null) || return 1
-  [ -n "$found" ] && [ "$(parent_of "$found")" = "$2" ] &&
-    [ "$(readlink "/proc/$found/exe" 2>/dev/null)" = "$(readlink -f "$(command -v "$3")" 2>/dev/null)" ] &&
-    echo "$found"
-}
-
-kept_processes() {
-  keep=" 1 "
-  pid=$$
-  while [ "${pid:-1}" -gt 1 ]; do
-    keep="$keep$pid "
-    pid=$(parent_of "$pid")
-  done
-  if loop=$(cat /var/run/dockerd-loop.pid 2>/dev/null) && [ -n "$loop" ] && [ "$(parent_of "$loop")" = 1 ] &&
-    [ "$(tr '\0' ' ' <"/proc/$loop/cmdline" 2>/dev/null)" = "/bin/sh /entrypoint.sh " ]; then
-    keep="$keep$loop "
-    if daemon=$(started_by /var/run/docker.pid "$loop" dockerd); then
-      keep="$keep$daemon "
-      if containerd=$(started_by /var/run/docker/containerd/containerd.pid "$daemon" containerd); then
-        keep="$keep$containerd "
-      fi
-    fi
-  fi
-  echo "$keep"
-}
-
 stop_job_processes() {
-  keep=$(kept_processes)
-  passes=0
-  while [ "$passes" -lt 5 ]; do
-    passes=$((passes + 1))
-    stopped=0
-    for proc in /proc/[0-9]*; do
-      pid=${proc#/proc/}
-      case "$keep" in *" $pid "*) continue ;; esac
-      readlink "$proc/exe" >/dev/null 2>&1 || continue
-      kill -9 "$pid" 2>/dev/null && stopped=1
-    done
-    [ "$stopped" = 1 ] || break
-  done
+  /usr/local/bin/stop-job-processes
+}
+
+remove_docker_containers() {
+  docker info >/dev/null 2>&1 || return 0
+  docker ps -aq | xargs -r docker rm -fv >/dev/null || true
 }
 
 clear_docker() {
@@ -64,6 +26,10 @@ clear_docker() {
   docker ps -aq | xargs -r docker rm -fv >/dev/null || true
   docker network prune -f >/dev/null || true
   docker volume prune -af >/dev/null || true
+}
+
+clear_binfmt_misc() {
+  /usr/local/bin/clear-binfmt-misc
 }
 
 keep_git_config() {
@@ -140,7 +106,9 @@ until docker info >/dev/null 2>&1; do
   sleep 1
 done
 
+remove_docker_containers
 stop_job_processes
+clear_binfmt_misc
 clear_docker
 clear_checkouts
 clear_files
