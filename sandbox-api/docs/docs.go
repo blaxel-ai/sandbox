@@ -186,7 +186,7 @@ const docTemplate = `{
         },
         "/codegen/reranking/{path}": {
             "get": {
-                "description": "Uses Relace's code reranking model to find the most relevant files for a given query. This is useful as a first pass in agentic exploration to narrow down the search space.\n\nBased on: https://docs.relace.ai/docs/code-reranker/agent\n\nQuery Construction: The query can be a short question or a more detailed conversation with the user request included. For a first pass, use the full conversation; for subsequent calls, use more targeted questions.\n\nToken Limit and Score Threshold: For 200k token context models like Claude 4 Sonnet, recommended defaults are scoreThreshold=0.5 and tokenLimit=30000.\n\nThe response will be a list of file paths and contents ordered from most relevant to least relevant.",
+                "description": "Deprecated: Relace and Morph discontinued their reranking APIs, so this endpoint no longer returns results (503 when a codegen provider is configured).",
                 "produces": [
                     "application/json"
                 ],
@@ -194,6 +194,7 @@ const docTemplate = `{
                     "codegen"
                 ],
                 "summary": "Code reranking/semantic search",
+                "deprecated": true,
                 "parameters": [
                     {
                         "type": "string",
@@ -248,7 +249,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "Service unavailable - Relace not configured",
+                        "description": "Service unavailable - code reranking is no longer offered by any provider",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -344,6 +345,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
+                    },
+                    "507": {
+                        "description": "Insufficient Storage",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
                     }
                 }
             }
@@ -381,6 +388,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -506,6 +519,58 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal server error",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/filesystem-copy": {
+            "post": {
+                "description": "Recursively copy a file or directory in one request, placed like ` + "`" + `cp -r` + "`" + `: when destination is an existing directory (or a symlink to one), the copy goes inside it, named after source; otherwise destination is the copy's path. Relative paths use the filesystem working directory. Source symlinks are copied as symlinks; special files are refused. By default existing files are overwritten and existing directories merged.\n\nWith noOverwrite=true, every entry is created exclusively (O_EXCL, mkdir, symlink), with no check-then-write race: an existing final target, including an empty directory or a dangling symlink, returns 409 with code FILE_ALREADY_EXISTS and is left unchanged. A copy is not a transaction: on a later failure, entries it already created remain.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "filesystem"
+                ],
+                "summary": "Copy a file or directory",
+                "parameters": [
+                    {
+                        "description": "Source, destination, and optional noOverwrite flag",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/CopyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Files copied",
+                        "schema": {
+                            "$ref": "#/definitions/CopyResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Destination exists (FILE_ALREADY_EXISTS)",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "Copy failed",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -970,7 +1035,7 @@ const docTemplate = `{
         },
         "/filesystem/tree/{path}": {
             "get": {
-                "description": "Get a recursive directory tree structure starting from the specified path",
+                "description": "List a directory. Without query parameters, ` + "`" + `files` + "`" + ` and ` + "`" + `subdirectories` + "`" + ` hold its direct children.\n\nWith ` + "`" + `recursive=true` + "`" + `, they hold every file and directory below the path (flat, with full paths). With ` + "`" + `content=true` + "`" + `, each regular file (or symlink to one) also carries its ` + "`" + `content` + "`" + ` as UTF-8 text, like a JSON file read; other entries have no ` + "`" + `content` + "`" + `. ` + "`" + `patterns` + "`" + `, ` + "`" + `excludeDirs` + "`" + ` and ` + "`" + `excludeHidden` + "`" + ` select entries the same way as find, but nothing is excluded by default.\n\nThe response is all or nothing: when more than ` + "`" + `maxFiles` + "`" + ` files match, or ` + "`" + `content=true` + "`" + ` and they hold more than ` + "`" + `maxBytes` + "`" + ` bytes, the request fails with 422 before any content is read.",
                 "consumes": [
                     "application/json"
                 ],
@@ -988,6 +1053,48 @@ const docTemplate = `{
                         "name": "path",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "List every file and directory below the path, not only its direct children (default: false)",
+                        "name": "recursive",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Include the content of each regular file, as UTF-8 text (default: false)",
+                        "name": "content",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated glob patterns matched against file names (e.g., *.json,*.md). Directories are not filtered.",
+                        "name": "patterns",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Comma-separated directory names to skip with everything below them (default: none)",
+                        "name": "excludeDirs",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Skip files and directories whose name starts with a dot (default: false)",
+                        "name": "excludeHidden",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Fail with 422 when more files match (default: 10000 with recursive or content, otherwise unlimited; at most 100000)",
+                        "name": "maxFiles",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "With content=true, fail with 422 when the matching files hold more bytes (default: 33554432, 32 MiB; at most 268435456, 256 MiB)",
+                        "name": "maxBytes",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -1004,7 +1111,7 @@ const docTemplate = `{
                         }
                     },
                     "422": {
-                        "description": "Unprocessable entity",
+                        "description": "Unprocessable entity, including a maxFiles or maxBytes limit",
                         "schema": {
                             "$ref": "#/definitions/ErrorResponse"
                         }
@@ -2034,9 +2141,125 @@ const docTemplate = `{
                 }
             }
         },
+        "/process/{identifier}/wait": {
+            "get": {
+                "description": "Hold the request until the process is over for good (no restart to come) or the timeout expires, then return the process like GET /process/{identifier}. A process still running after the timeout comes back with status running: call again. Replaces polling GET /process/{identifier}.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "process"
+                ],
+                "summary": "Wait for a process to finish",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Process identifier (PID or name)",
+                        "name": "identifier",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Seconds to wait (default and max 119; larger values are capped)",
+                        "name": "timeout",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Process information",
+                        "schema": {
+                            "$ref": "#/definitions/ProcessResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid timeout",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Process not found",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/resume": {
+            "post": {
+                "description": "Wakes a sandbox in standby: like any request, it resumes the sandbox before it is answered.\nAnswers right away when the sandbox is already running.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Resume the sandbox",
+                "responses": {
+                    "200": {
+                        "description": "Sandbox is running",
+                        "schema": {
+                            "$ref": "#/definitions/SuccessResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/standby": {
+            "post": {
+                "description": "Asks the host to put the sandbox in standby right away instead of waiting for it to be idle.\nReturns 202 before the standby happens; the connection is closed and the sandbox pauses shortly after.\nRefused while a keepAlive process or an archive operation holds the sandbox awake, unless force is true.\nA 202 means the request was accepted, not that the standby happened: the host ignores it, without an error, when the sandbox started less than about 10 seconds ago, within 5 seconds of the sandbox's previous accepted request, past 10 requests per second (bursts of 20) per workspace on the host, while another standby, stop or delete is in progress, or during the backoff after failed standbys (10 seconds, doubling up to 5 minutes).\nAn ignored sandbox still goes on standby once idle. Check that the sandbox status is STANDBY to confirm.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "system"
+                ],
+                "summary": "Put the sandbox in standby",
+                "parameters": [
+                    {
+                        "type": "boolean",
+                        "description": "Put the sandbox in standby even while keepAlive processes hold it awake: their holds are released for the standby and taken back once it resumes",
+                        "name": "force",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Standby requested",
+                        "schema": {
+                            "$ref": "#/definitions/SuccessResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "The sandbox is held awake",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "501": {
+                        "description": "Standby is not supported in this environment",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "The keep-awake state could not be read",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/upgrade": {
             "post": {
-                "description": "Triggers an upgrade of the sandbox-api process. Returns 200 immediately before upgrading.\nThe upgrade will: download the specified binary from GitHub releases, validate it, and restart.\nAll running processes will be preserved across the upgrade.\nAvailable versions: \"latest\" (default, most recent release), \"develop\", \"main\", or specific tag like \"v1.0.0\"\nYou can also specify a custom baseUrl for forks (defaults to https://github.com/blaxel-ai/sandbox/releases)",
+                "description": "Triggers an upgrade of the sandbox-api process. Returns 200 immediately before upgrading.\nThe upgrade will: download the specified binary from GitHub releases, validate it, and restart.\nAll running processes will be preserved across the upgrade.\nAvailable versions: \"latest\" (default, most recent release), \"develop\", \"main\", or specific tag like \"v1.0.0\"\nBinaries are downloaded from https://github.com/blaxel-ai/sandbox/releases; requests with a baseUrl are rejected.\nReleases that still accepted a baseUrl are refused, and the refusal is reported in the health endpoint's lastUpgrade.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2064,6 +2287,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/SuccessResponse"
                         }
                     },
+                    "400": {
+                        "description": "Invalid version or baseUrl",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal server error",
                         "schema": {
@@ -2075,7 +2304,7 @@ const docTemplate = `{
         },
         "/watch/filesystem/{path}": {
             "get": {
-                "description": "Streams change events for a directory until the client disconnects.\n\nThe body is JSON lines (sent with ` + "`" + `Content-Type: text/plain` + "`" + `): one event object per line, e.g. ` + "`" + `{\"op\":\"WRITE\",\"name\":\"main.go\",\"path\":\"/app/src\",\"error\":null}` + "`" + `. ` + "`" + `op` + "`" + ` is the fsnotify operation (CREATE, WRITE, REMOVE, RENAME or CHMOD, several can be joined with ` + "`" + `|` + "`" + `), ` + "`" + `name` + "`" + ` the base name of the changed entry, ` + "`" + `path` + "`" + ` the directory containing it, and ` + "`" + `error` + "`" + ` is always null. A ` + "`" + `[keepalive]` + "`" + ` line (not JSON) is sent every 30 seconds.\nOnly the directory's direct entries are watched. To also watch every subdirectory, including ones created later, end the path with ` + "`" + `/**` + "`" + `. The stream reports subsequent changes without an initial snapshot. When a new directory is detected, synthetic CREATE events are emitted for entries already present inside it to cover changes before its watch was registered.",
+                "description": "Streams change events for a directory until the client disconnects.\n\nThe body is JSON lines (sent with ` + "`" + `Content-Type: text/plain` + "`" + `): one event object per line, e.g. ` + "`" + `{\"op\":\"WRITE\",\"name\":\"main.go\",\"path\":\"/app/src\",\"error\":null}` + "`" + `. ` + "`" + `op` + "`" + ` is the fsnotify operation (CREATE, WRITE, REMOVE, RENAME or CHMOD, several can be joined with ` + "`" + `|` + "`" + `), ` + "`" + `name` + "`" + ` the base name of the changed entry, ` + "`" + `path` + "`" + ` the directory containing it, and ` + "`" + `error` + "`" + ` is always null. A ` + "`" + `[keepalive]` + "`" + ` line (not JSON) is sent every 30 seconds. The response starts once the watch is registered, and the stream ends when the watched directory is removed or renamed, or when events were dropped because the kernel queue overflowed (reopen and resync).\nOnly the directory's direct entries are watched. To also watch every subdirectory, including ones created later, end the path with ` + "`" + `/**` + "`" + `. The stream reports subsequent changes without an initial snapshot. When a new directory is detected, synthetic CREATE events are emitted for entries already present inside it to cover changes before its watch was registered.",
                 "produces": [
                     "text/plain"
                 ],
@@ -2086,7 +2315,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "Comma-separated substrings; events whose full path contains one are skipped",
+                        "description": "Comma-separated substrings; events whose full path contains one are skipped, and matching directories are not watched at all",
                         "name": "ignore",
                         "in": "query"
                     },
@@ -2288,6 +2517,47 @@ const docTemplate = `{
                 }
             }
         },
+        "CopyRequest": {
+            "type": "object",
+            "required": [
+                "destination",
+                "source"
+            ],
+            "properties": {
+                "destination": {
+                    "type": "string",
+                    "example": "/app/destination"
+                },
+                "noOverwrite": {
+                    "type": "boolean",
+                    "default": false,
+                    "example": false
+                },
+                "source": {
+                    "type": "string",
+                    "example": "/app/source"
+                }
+            }
+        },
+        "CopyResponse": {
+            "type": "object",
+            "required": [
+                "destination",
+                "message",
+                "source"
+            ],
+            "properties": {
+                "destination": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                }
+            }
+        },
         "Directory": {
             "type": "object",
             "required": [
@@ -2308,6 +2578,10 @@ const docTemplate = `{
                 },
                 "path": {
                     "type": "string"
+                },
+                "recursive": {
+                    "description": "Recursive is true when files and subdirectories hold every level below\npath (tree read with recursive=true). Older APIs ignore that parameter\nand omit this field, so clients can tell a one-level listing apart.",
+                    "type": "boolean"
                 },
                 "subdirectories": {
                     "description": "@name Subdirectories",
@@ -2436,6 +2710,10 @@ const docTemplate = `{
                 "error"
             ],
             "properties": {
+                "code": {
+                    "type": "string",
+                    "example": "FILE_ALREADY_EXISTS"
+                },
                 "error": {
                     "type": "string",
                     "example": "Error message"
@@ -2588,6 +2866,10 @@ const docTemplate = `{
                 "size"
             ],
             "properties": {
+                "content": {
+                    "description": "Content is set only by a tree read with content=true, for regular files.",
+                    "type": "string"
+                },
                 "group": {
                     "type": "string"
                 },
@@ -2967,6 +3249,16 @@ const docTemplate = `{
                 "command"
             ],
             "properties": {
+                "callbackSecret": {
+                    "description": "Key the webhook is signed with (HMAC-SHA256, X-Blaxel-Signature header). At least 32 characters; required with callbackUrl. Never returned by the API.",
+                    "type": "string",
+                    "example": "a-random-secret-of-at-least-32-chars"
+                },
+                "callbackUrl": {
+                    "description": "URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret.",
+                    "type": "string",
+                    "example": "https://example.com/hooks/process"
+                },
                 "command": {
                     "type": "string",
                     "example": "ls -la"
@@ -3023,6 +3315,7 @@ const docTemplate = `{
                     ]
                 },
                 "workingDir": {
+                    "description": "Working directory of the command. Created with its missing parents when it does not exist, like ` + "`" + `docker run -w` + "`" + `, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422.",
                     "type": "string",
                     "example": "/home/user"
                 }
@@ -3312,12 +3605,11 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "baseUrl": {
-                    "description": "Base URL for releases (useful for forks)",
-                    "type": "string",
-                    "example": "https://github.com/blaxel-ai/sandbox/releases"
+                    "description": "Deprecated: custom binary sources are not accepted",
+                    "type": "string"
                 },
                 "version": {
-                    "description": "Version to upgrade to: \"latest\" (default), \"develop\", \"main\", or specific tag like \"v1.0.0\"",
+                    "description": "Version to upgrade to: \"latest\" (default), \"develop\", \"main\", or a release tag like \"v1.0.0\"",
                     "type": "string",
                     "example": "latest"
                 }

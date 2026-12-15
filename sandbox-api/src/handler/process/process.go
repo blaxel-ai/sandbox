@@ -88,6 +88,11 @@ const (
 type ProcessManager struct {
 	processes map[string]*ProcessInfo
 	mu        sync.RWMutex
+
+	// logShare is the per-file log cap the last sweep computed, plus one, so
+	// zero means no sweep has run yet. Tailers read it instead of each stat-ing
+	// every process' log files.
+	logShare atomic.Int64
 }
 
 type ProcessLogs struct {
@@ -110,6 +115,7 @@ type ProcessInfo struct {
 
 	terminationRequested constants.ProcessStatus // Protected by ProcessManager.mu.
 	runExited            bool                    // Wait has returned; no live OS process may be signalled.
+	skipExitWebhook      bool                    // Protected by ProcessManager.mu; an archive stops it to relaunch it elsewhere.
 
 	WorkingDir string `json:"workingDir"`
 
@@ -125,6 +131,7 @@ type ProcessInfo struct {
 	KeepAlive        bool              `json:"keepAlive"`
 	Stdin            bool              `json:"stdin"` // Whether the process was started with a writable stdin pipe
 	Timeout          int               `json:"-"`     // Internal: execution timeout in seconds; zero means unlimited
+	Callback         ExitCallback      `json:"-"`     // Where and how this process's exit webhook is sent; zero means none
 	LogFormat        string            `json:"-"`     // Combined log encoding; immutable
 	LogFile          string            `json:"-"`     // Path to combined log file
 	StdoutFile       string            `json:"-"`     // Path to stdout log file
@@ -249,7 +256,37 @@ func (pm *ProcessManager) leaveStopped(proc *ProcessInfo, callback func(*Process
 // restart attempt. A negative MaxRestarts means unlimited restarts.
 // markFinished closes Finished exactly once, so every terminal path can call it.
 func (p *ProcessInfo) markFinished() {
-	p.finishOnce.Do(func() { p.releaseJournalOwnership(); close(p.Finished) })
+	p.finishOnce.Do(func() {
+		p.releaseJournalOwnership()
+		p.releaseOutput()
+		close(p.Finished)
+	})
+}
+
+// releaseOutput frees the in-memory output of a process that is over for good.
+// Its output is still served from the log files; records are never removed, so
+// keeping it grew sandbox-api with every command a long-lived sandbox ran.
+func (p *ProcessInfo) releaseOutput() {
+	p.logLock.Lock()
+	defer p.logLock.Unlock()
+	for _, b := range []*logBuffer{p.stdout, p.stderr, p.logs} {
+		if b != nil {
+			b.release()
+		}
+	}
+	p.Logs, p.Stdout, p.Stderr = nil, nil, nil
+	p.prefixBuf = nil
+}
+
+// reopenOutput lets a finished process that is restarted buffer output again.
+func (p *ProcessInfo) reopenOutput() {
+	p.logLock.Lock()
+	defer p.logLock.Unlock()
+	for _, b := range []*logBuffer{p.stdout, p.stderr, p.logs} {
+		if b != nil {
+			b.reopen()
+		}
+	}
 }
 
 func shouldRestart(p *ProcessInfo) bool {
@@ -378,6 +415,12 @@ func (pm *ProcessManager) StartProcess(command string, workingDir string, env ma
 }
 
 func (pm *ProcessManager) StartProcessWithName(command string, workingDir string, name string, env map[string]string, restartOnFailure bool, maxRestarts int, keepAlive bool, timeout int, stdin bool, callback func(process *ProcessInfo)) (string, error) {
+	return pm.StartProcessWithCallback(command, workingDir, name, env, restartOnFailure, maxRestarts, keepAlive, timeout, stdin, ExitCallback{}, callback)
+}
+
+// StartProcessWithCallback takes the callback before the process exists, so
+// an exit cannot race the URL being set.
+func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir string, name string, env map[string]string, restartOnFailure bool, maxRestarts int, keepAlive bool, timeout int, stdin bool, cb ExitCallback, callback func(process *ProcessInfo)) (string, error) {
 	cmd, releaseScript, err := shellCommand(command)
 	if err != nil {
 		return "", err
@@ -385,11 +428,10 @@ func (pm *ProcessManager) StartProcessWithName(command string, workingDir string
 	defer releaseScript()
 
 	if workingDir != "" {
-		// Check if the working directory exists
-		if _, err := os.Stat(workingDir); os.IsNotExist(err) {
-			return "", fmt.Errorf("could not execute command '%s' because folder '%s' does not exist", command, workingDir)
-		} else if err != nil {
-			return "", fmt.Errorf("could not access working directory '%s': %w", workingDir, err)
+		// Created when missing, like `docker run -w`. A restart does not do
+		// this: a directory gone by then was removed after the process started.
+		if err := prepareWorkingDir(workingDir); err != nil {
+			return "", err
 		}
 		cmd.Dir = workingDir
 	}
@@ -447,6 +489,7 @@ func (pm *ProcessManager) StartProcessWithName(command string, workingDir string
 		KeepAlive:        keepAlive,
 		Stdin:            stdin,
 		Timeout:          timeout,
+		Callback:         cb,
 		LogFile:          combinedPath,
 		LogFormat:        structuredLogFormat,
 		StdoutFile:       stdoutPath,
@@ -587,13 +630,16 @@ func (pm *ProcessManager) tailLogFiles(proc *ProcessInfo) {
 	// them from filling the guest's tmpfs.
 	capCheck := time.NewTicker(5 * time.Second)
 	defer capCheck.Stop()
+	poll := time.NewTimer(0)
+	<-poll.C
+	defer poll.Stop()
 	capFiles := func() {
 		// Every process' log files share one budget, so what this one may keep
-		// depends on how many others are keeping output too.
-		processes := pm.countProcesses()
-		capLogFile(proc.StdoutFile, processes)
-		capLogFile(proc.StderrFile, processes)
-		capLogFile(proc.LogFile, processes)
+		// depends on how much output the others are keeping.
+		share := pm.currentLogShare()
+		capLogFile(proc.StdoutFile, share)
+		capLogFile(proc.StderrFile, share)
+		capLogFile(proc.LogFile, share)
 	}
 
 	for {
@@ -615,7 +661,13 @@ func (pm *ProcessManager) tailLogFiles(proc *ProcessInfo) {
 		default:
 			pm.drainStream(stdoutFile, stdoutBuf, proc, "stdout", combinedFile)
 			pm.drainStream(stderrFile, stderrBuf, proc, "stderr", combinedFile)
-			time.Sleep(50 * time.Millisecond)
+			// Wake on exit: a fixed sleep held every waitForCompletion response
+			// up to 50ms after a short command had already finished.
+			poll.Reset(50 * time.Millisecond)
+			select {
+			case <-proc.Done:
+			case <-poll.C:
+			}
 		}
 	}
 }
@@ -864,6 +916,7 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	case <-oldProcess.Finished:
 		oldProcess.Finished = make(chan struct{})
 		oldProcess.finishOnce = sync.Once{}
+		oldProcess.reopenOutput()
 	default:
 	}
 	oldProcess.Done = make(chan struct{})
@@ -1052,25 +1105,49 @@ func (pm *ProcessManager) ListProcesses() []*ProcessInfo {
 	return processes
 }
 
-// countProcesses is how many processes the manager knows about, running or not:
-// they all hold log files, so they all share the log budget.
-func (pm *ProcessManager) countProcesses() int {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-	return len(pm.processes)
+// CapLogFiles keeps every process' log files inside the shared budget and
+// returns the per-file share it applied. A process' own tailer stops capping
+// when the process exits, but its output stays on the tmpfs and still costs the
+// guest memory, so something has to keep looking at the ones nobody is tailing
+// any more.
+func (pm *ProcessManager) CapLogFiles() int64 {
+	processes := pm.ListProcesses()
+	paths := make([]string, 0, len(processes)*3)
+	sizes := make([]int64, 0, len(processes)*3)
+	for _, proc := range processes {
+		for _, path := range []string{proc.StdoutFile, proc.StderrFile, proc.LogFile} {
+			if path == "" {
+				continue
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			paths = append(paths, path)
+			sizes = append(sizes, residentBytes(info))
+		}
+	}
+
+	share := fileShare(sizes)
+	pm.logShare.Store(share + 1)
+	if share == 0 {
+		return 0
+	}
+	for i, path := range paths {
+		if sizes[i] > share {
+			capLogFile(path, share)
+		}
+	}
+	return share
 }
 
-// CapLogFiles keeps every process' log files inside the shared budget. A
-// process' own tailer stops capping when the process exits, but its output stays
-// on the tmpfs and still costs the guest memory, so something has to keep
-// looking at the ones nobody is tailing any more.
-func (pm *ProcessManager) CapLogFiles() {
-	processes := pm.ListProcesses()
-	for _, proc := range processes {
-		capLogFile(proc.StdoutFile, len(processes))
-		capLogFile(proc.StderrFile, len(processes))
-		capLogFile(proc.LogFile, len(processes))
+// currentLogShare is the per-file share the last sweep computed, or a fresh one
+// when no sweep has run yet.
+func (pm *ProcessManager) currentLogShare() int64 {
+	if share := pm.logShare.Load(); share > 0 {
+		return share - 1
 	}
+	return pm.CapLogFiles()
 }
 
 // StopProcess requests graceful termination. Status stays running until exit is observed.

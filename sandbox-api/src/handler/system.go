@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/blaxel-ai/sandbox-api/src/handler/process"
+	"github.com/blaxel-ai/sandbox-api/src/lib/blaxel"
+	"github.com/sirupsen/logrus"
 )
 
 // Build information - set via ldflags at build time
@@ -93,9 +96,21 @@ func (h *SystemHandler) HandleHealth(c *gin.Context) {
 
 // UpgradeRequest represents the request body for the upgrade endpoint
 type UpgradeRequest struct {
-	Version string `json:"version" example:"latest"`                                        // Version to upgrade to: "latest" (default), "develop", "main", or specific tag like "v1.0.0"
-	BaseURL string `json:"baseUrl" example:"https://github.com/blaxel-ai/sandbox/releases"` // Base URL for releases (useful for forks)
+	Version string `json:"version" example:"latest"` // Version to upgrade to: "latest" (default), "develop", "main", or a release tag like "v1.0.0"
+	BaseURL string `json:"baseUrl,omitempty"`        // Deprecated: custom binary sources are not accepted
 } // @name UpgradeRequest
+
+// UpgradeReleaseURL is where upgrades download binaries from. Only the build can
+// change it (-ldflags "-X github.com/blaxel-ai/sandbox-api/src/handler.UpgradeReleaseURL=..."),
+// for example to test an upgrade against a locally served build; API callers and
+// the sandbox environment cannot.
+var UpgradeReleaseURL = "https://github.com/blaxel-ai/sandbox/releases"
+
+var upgradeTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$`)
+
+func validUpgradeVersion(version string) bool {
+	return version == "latest" || version == "develop" || version == "main" || (len(version) <= 128 && upgradeTag.MatchString(version))
+}
 
 // defaultUpgradeVersion is the version used when an upgrade request omits one.
 // "latest" resolves to the most recent published release, the safe production
@@ -119,12 +134,14 @@ func resolveUpgradeVersion(requested string) string {
 // @Description The upgrade will: download the specified binary from GitHub releases, validate it, and restart.
 // @Description All running processes will be preserved across the upgrade.
 // @Description Available versions: "latest" (default, most recent release), "develop", "main", or specific tag like "v1.0.0"
-// @Description You can also specify a custom baseUrl for forks (defaults to https://github.com/blaxel-ai/sandbox/releases)
+// @Description Binaries are downloaded from https://github.com/blaxel-ai/sandbox/releases; requests with a baseUrl are rejected.
+// @Description Releases that still accepted a baseUrl are refused, and the refusal is reported in the health endpoint's lastUpgrade.
 // @Tags system
 // @Accept json
 // @Produce json
 // @Param request body UpgradeRequest false "Upgrade options"
 // @Success 200 {object} SuccessResponse "Upgrade initiated"
+// @Failure 400 {object} ErrorResponse "Invalid version or baseUrl"
 // @Failure 500 {object} ErrorResponse "Internal server error"
 // @Router /upgrade [post]
 func (h *SystemHandler) HandleUpgrade(c *gin.Context) {
@@ -132,13 +149,11 @@ func (h *SystemHandler) HandleUpgrade(c *gin.Context) {
 	var req UpgradeRequest
 	c.ShouldBindJSON(&req) // Ignore errors - empty body is valid
 
-	// Default to "latest" if no version specified (see resolveUpgradeVersion).
+	// Reject arbitrary binary sources and paths before saving state or starting an upgrade.
 	version := resolveUpgradeVersion(req.Version)
-
-	// Default base URL
-	baseURL := req.BaseURL
-	if baseURL == "" {
-		baseURL = "https://github.com/blaxel-ai/sandbox/releases"
+	if req.BaseURL != "" || !validUpgradeVersion(version) {
+		c.JSON(http.StatusBadRequest, ErrorResponse{Error: "invalid upgrade version or custom baseUrl"})
+		return
 	}
 
 	// Save state before responding
@@ -151,7 +166,7 @@ func (h *SystemHandler) HandleUpgrade(c *gin.Context) {
 	h.SendJSON(c, http.StatusOK, gin.H{
 		"message": "Upgrade initiated. Process state saved. The server will upgrade shortly.",
 		"version": version,
-		"baseUrl": baseURL,
+		"baseUrl": UpgradeReleaseURL,
 	})
 
 	// Flush the response to ensure the client receives it
@@ -163,6 +178,71 @@ func (h *SystemHandler) HandleUpgrade(c *gin.Context) {
 	// This gives time for the response to be sent
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		process.TriggerUpgrade(version, baseURL)
+		process.TriggerUpgrade(version, UpgradeReleaseURL)
+	}()
+}
+
+// Swapped in tests: the scale-to-zero availability is cached per process.
+var (
+	checkStandby   = blaxel.CheckStandby
+	requestStandby = blaxel.RequestStandby
+)
+
+// standbyDelay lets the response and the connection close leave the VM before
+// the host pauses it.
+var standbyDelay = 100 * time.Millisecond
+
+// HandleResume handles POST requests to /resume
+// @Summary Resume the sandbox
+// @Description Wakes a sandbox in standby: like any request, it resumes the sandbox before it is answered.
+// @Description Answers right away when the sandbox is already running.
+// @Tags system
+// @Produce json
+// @Success 200 {object} SuccessResponse "Sandbox is running"
+// @Router /resume [post]
+func (h *SystemHandler) HandleResume(c *gin.Context) {
+	// ponytail: the host wakes the VM for the request itself, nothing to do here.
+	h.SendJSON(c, http.StatusOK, SuccessResponse{Message: "Sandbox is running"})
+}
+
+// HandleStandby handles POST requests to /standby
+// @Summary Put the sandbox in standby
+// @Description Asks the host to put the sandbox in standby right away instead of waiting for it to be idle.
+// @Description Returns 202 before the standby happens; the connection is closed and the sandbox pauses shortly after.
+// @Description Refused while a keepAlive process or an archive operation holds the sandbox awake, unless force is true.
+// @Description A 202 means the request was accepted, not that the standby happened: the host ignores it, without an error, when the sandbox started less than about 10 seconds ago, within 5 seconds of the sandbox's previous accepted request, past 10 requests per second (bursts of 20) per workspace on the host, while another standby, stop or delete is in progress, or during the backoff after failed standbys (10 seconds, doubling up to 5 minutes).
+// @Description An ignored sandbox still goes on standby once idle. Check that the sandbox status is STANDBY to confirm.
+// @Tags system
+// @Produce json
+// @Param force query bool false "Put the sandbox in standby even while keepAlive processes hold it awake: their holds are released for the standby and taken back once it resumes"
+// @Success 202 {object} SuccessResponse "Standby requested"
+// @Failure 409 {object} ErrorResponse "The sandbox is held awake"
+// @Failure 501 {object} ErrorResponse "Standby is not supported in this environment"
+// @Failure 503 {object} ErrorResponse "The keep-awake state could not be read"
+// @Router /standby [post]
+func (h *SystemHandler) HandleStandby(c *gin.Context) {
+	force := c.Query("force") == "true"
+	if _, err := checkStandby(force); err != nil {
+		status := http.StatusInternalServerError
+		switch err {
+		case blaxel.ErrStandbyUnsupported:
+			status = http.StatusNotImplemented
+		case blaxel.ErrHeldAwake:
+			status = http.StatusConflict
+		case blaxel.ErrCounterUnknown:
+			status = http.StatusServiceUnavailable
+		}
+		h.SendError(c, status, err)
+		return
+	}
+
+	c.Header("Connection", "close")
+	h.SendJSON(c, http.StatusAccepted, SuccessResponse{Message: "Standby requested"})
+
+	go func() {
+		time.Sleep(standbyDelay)
+		if err := requestStandby(force); err != nil {
+			logrus.WithError(err).Warn("[Standby] Failed to request standby")
+		}
 	}()
 }

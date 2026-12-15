@@ -3,6 +3,7 @@ package archive
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -499,6 +500,8 @@ func quiesceWorkload(options ExportOptions) (quiescedWorkload, error) {
 			KeepAlive:        info.KeepAlive,
 			Stdin:            info.Stdin,
 			Timeout:          info.Timeout,
+			CallbackURL:      info.Callback.URL,
+			CallbackSecret:   info.Callback.Secret,
 		}
 		identifier := info.PID
 		candidate := stoppedProcess{
@@ -511,8 +514,10 @@ func quiesceWorkload(options ExportOptions) (quiescedWorkload, error) {
 		// than dropped: it is still running, so it is precisely the one that must
 		// go through the wait-and-kill path below instead of being left to write
 		// into the archive.
-		if err := pm.StopProcess(identifier); err != nil {
-			if info.Status != process.StatusRunning {
+		// The stop is a migration, not an end: the process is relaunched after
+		// the import (or after a failed export), so it must not report process.exited.
+		if err := pm.StopForMigration(identifier); err != nil {
+			if errors.Is(err, process.ErrNotRunning) {
 				// It ended on its own between the listing and the stop: the export
 				// did not interrupt it, so a failed export has nothing to restart.
 				continue
@@ -739,7 +744,7 @@ func upload(ctx context.Context, url string, headers map[string]string, size int
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
 		// The URL carries credentials, so it is the status and the storage
 		// response that are reported, never the request.
-		return fmt.Errorf("archive upload rejected with status %d: %s", response.StatusCode, redactAnswer(body))
+		return rejection("archive upload rejected", response.StatusCode, body)
 	}
 	return nil
 }

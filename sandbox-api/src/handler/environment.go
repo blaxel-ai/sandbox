@@ -7,6 +7,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
+
+	"github.com/blaxel-ai/sandbox-api/src/lib/proxy"
 )
 
 // defaultMetadataPath is the guest metadata document served by the host
@@ -126,6 +128,10 @@ func (h *EnvironmentHandler) Reload() (ReloadResponse, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return ReloadResponse{}, err
 	}
+
+	// The proxy variables arrive as the raw {{file(...)}} template; keep them
+	// on the local proxy sandbox-api started, as at boot.
+	proxy.AdoptEnvironment(doc.Environment)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()

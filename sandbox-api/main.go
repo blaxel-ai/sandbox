@@ -96,6 +96,11 @@ func main() {
 	if *shortPort != 8080 {
 		portValue = *shortPort
 	}
+	// The upgrade's validation instance (started with -p ValidationPort) adopts
+	// the live instance's processes; only the live one may report their exits.
+	if portValue == process.ValidationPort {
+		process.DisableExitWebhooks()
+	}
 
 	// Before anything of the workload runs, so no process of it ever sees the
 	// API reachable. Failing to install the rules is fatal: the option was
@@ -383,9 +388,9 @@ func startBackgroundCommand(ctx context.Context, command string) error {
 	cmd.Stderr = logrus.StandardLogger().Out
 	cmd.Dir = "/"
 	cmd.Env = identity.Get().DecorateEnv(os.Environ())
-	// A group of its own, like every workload: its orphans are then told apart
-	// from the helpers sandbox-api runs itself (see lifecycle.ReapOrphans).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: identity.Get().Credential()}
+	// Its own process group, so stopping it reaches the children a forking shell
+	// leaves behind, and lifecycle.ReapOrphans can tell its orphans from our helpers.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: identity.Get().Credential(), Setpgid: true}
 
 	// Started before the goroutine, so the workload is known to be running by
 	// the time this returns and the server starts accepting calls: an export
