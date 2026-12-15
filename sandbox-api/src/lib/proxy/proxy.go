@@ -63,10 +63,6 @@ var proxyEnvNames = []string{
 // environment on a timer (the previous behaviour) so the sandbox keeps outbound
 // connectivity.
 func Start(ctx context.Context) {
-	wiring.Lock()
-	defer wiring.Unlock()
-	wiring.ctx = ctx
-
 	templates := collectTemplates(proxyEnvNames...)
 	port := 0
 
@@ -84,151 +80,27 @@ func Start(ctx context.Context) {
 		port = shimPort()
 	}
 
-	wireLocked(ctx, templates, port)
-}
-
-// wiring is what Start (or a later environment reload) set up. An environment
-// reload consults it so the proxy variables it re-applies keep pointing at the
-// local proxy instead of the raw {{file(...)}} template, which no client can
-// use.
-var wiring struct {
-	sync.Mutex
-	ctx       context.Context
-	shim      *shim // the running local proxy, nil when there is none
-	localURL  string
-	fallback  bool // the token is resolved into the environment on a timer
-	port      int
-	templates []envTemplate
-}
-
-// wireLocked starts the local proxy for templates, or the environment refresh
-// fallback when it cannot listen. The caller holds wiring.
-func wireLocked(ctx context.Context, templates []envTemplate, port int) {
 	if err := startShim(ctx, templates, port); err != nil {
 		logrus.WithError(err).Error("proxy: could not start local proxy, falling back to environment token refresh")
 		startEnvRefresh(ctx, templates, port)
 	}
 }
 
-// AdoptEnvironment rewrites the proxy variables of an environment about to
-// be applied to this process (an environment reload) the way Start rewrote
-// them at boot. The host hands the guest its complete environment again, and
-// with it HTTP(S)_PROXY as the raw {{file(...)}} template: applied as is, it
-// would replace the local proxy address and break every process started
-// afterwards.
-//
-//   - With the local proxy running, each variable carrying a directive is set
-//     to its address. A new upstream (another proxy host, or credential file)
-//     is adopted by the running proxy; open tunnels stay where they are.
-//   - In the fallback mode, the token is resolved into the value, and the
-//     refresh loop keeps it current.
-//   - With nothing wired yet (the boot environment had no proxy), the local
-//     proxy is started now, as Start would have.
-//
-// NO_PROXY and no_proxy, when present, keep the loopback hosts the local proxy
-// depends on. Variables without a directive are left as they are, so an
-// environment that drops the proxy, or sets a plain one, is applied as given.
-func AdoptEnvironment(env map[string]string) {
-	var templates []envTemplate
-	for _, name := range proxyEnvNames {
-		if t, ok := templateOf(name, env[name]); ok {
-			templates = append(templates, t)
-		}
-	}
-	if len(templates) == 0 {
-		return
-	}
-
-	wiring.Lock()
-	defer wiring.Unlock()
-
-	if wiring.shim == nil && !wiring.fallback {
-		ctx := wiring.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		logrus.Info("proxy: environment reload brought proxy settings, starting the local proxy")
-		wireLocked(ctx, templates, shimPort())
-	} else {
-		wiring.templates = mergeTemplates(wiring.templates, templates)
-		if err := saveState(wiring.templates, wiring.port); err != nil {
-			logrus.WithError(err).Warn("proxy: failed to persist proxy state")
-		}
-	}
-
-	if wiring.shim != nil {
-		if up, err := upstreamOf(templates); err != nil {
-			logrus.WithError(err).Warn("proxy: reloaded proxy settings are invalid, keeping the current upstream")
-		} else if current := wiring.shim.upstream(); up != current {
-			logrus.Infof("proxy: environment reload moved the upstream proxy from %s to %s", current.Addr, up.Addr)
-			wiring.shim.setUpstream(up)
-		}
-		for _, t := range templates {
-			env[t.Name] = wiring.localURL
-		}
-		for _, name := range []string{"NO_PROXY", "no_proxy"} {
-			if current, ok := env[name]; ok {
-				env[name] = withLoopbackHosts(current)
-			}
-		}
-		return
-	}
-
-	for _, t := range templates {
-		resolved, err := resolve(t)
-		if err != nil {
-			logrus.WithError(err).Errorf("proxy: token resolve failed for %s", t.Name)
-			continue
-		}
-		env[t.Name] = resolved
-	}
-}
-
-// mergeTemplates replaces the templates of the names in next and keeps the
-// others.
-func mergeTemplates(current, next []envTemplate) []envTemplate {
-	out := append([]envTemplate(nil), next...)
-	for _, t := range current {
-		replaced := false
-		for _, n := range next {
-			if n.Name == t.Name {
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// upstreamOf derives the upstream proxy from the templates. They should all
-// point at the same one; when they do not, the first wins.
-func upstreamOf(templates []envTemplate) (upstreamProxy, error) {
+// startShim launches the loopback proxy and points every proxy env var at it.
+func startShim(ctx context.Context, templates []envTemplate, port int) error {
 	up, err := parseUpstream(templates[0])
 	if err != nil {
-		return upstreamProxy{}, err
+		return err
 	}
 	for _, t := range templates[1:] {
 		other, err := parseUpstream(t)
 		if err != nil {
-			return upstreamProxy{}, err
+			return err
 		}
 		if other != up {
 			logrus.Warnf("proxy: %s points at a different upstream than %s, using %s for both",
 				t.Name, templates[0].Name, up.Addr)
 		}
-	}
-	return up, nil
-}
-
-// startShim launches the loopback proxy and points every proxy env var at it.
-// The caller holds wiring.
-func startShim(ctx context.Context, templates []envTemplate, port int) error {
-	up, err := upstreamOf(templates)
-	if err != nil {
-		return err
 	}
 
 	listeners, err := listenShim(port)
@@ -236,12 +108,12 @@ func startShim(ctx context.Context, templates []envTemplate, port int) error {
 		return err
 	}
 
-	s := newShim(up)
-	go s.serve(ctx, listeners...)
+	go (&shim{up: up}).serve(ctx, listeners...)
 
 	// localhost rather than a literal address: the shim listens on both
 	// loopback families, so a client is free to resolve it either way.
 	localURL := fmt.Sprintf("http://localhost:%d", port)
+	setWiring(localURL, false)
 	for _, t := range templates {
 		if err := os.Setenv(t.Name, localURL); err != nil {
 			logrus.WithError(err).Warnf("proxy: failed to set %s", t.Name)
@@ -249,12 +121,6 @@ func startShim(ctx context.Context, templates []envTemplate, port int) error {
 	}
 
 	ensureLoopbackBypass()
-
-	wiring.shim = s
-	wiring.fallback = false
-	wiring.localURL = localURL
-	wiring.port = port
-	wiring.templates = templates
 
 	addrs := make([]string, 0, len(listeners))
 	for _, ln := range listeners {
@@ -283,22 +149,6 @@ func ensureLoopbackBypass() {
 		current = os.Getenv("no_proxy")
 	}
 
-	entries := withLoopbackHosts(current)
-	if entries == current {
-		return
-	}
-
-	logrus.Infof("proxy: adding loopback hosts to NO_PROXY")
-	for _, name := range []string{"NO_PROXY", "no_proxy"} {
-		if err := os.Setenv(name, entries); err != nil {
-			logrus.WithError(err).Warnf("proxy: failed to set %s", name)
-		}
-	}
-}
-
-// withLoopbackHosts returns a NO_PROXY value that also lists every loopback
-// host.
-func withLoopbackHosts(current string) string {
 	existing := make(map[string]bool)
 	for _, entry := range strings.Split(current, ",") {
 		existing[strings.TrimSpace(entry)] = true
@@ -315,13 +165,23 @@ func withLoopbackHosts(current string) string {
 			entries += "," + host
 		}
 	}
-	return entries
+	if entries == current {
+		return
+	}
+
+	logrus.Infof("proxy: adding loopback hosts to NO_PROXY")
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if err := os.Setenv(name, entries); err != nil {
+			logrus.WithError(err).Warnf("proxy: failed to set %s", name)
+		}
+	}
 }
 
 // startEnvRefresh is the fallback path: resolve the token into the environment
 // and re-resolve it on a timer. Processes started before a rotation keep a
 // stale credential, which is why it is only a fallback.
 func startEnvRefresh(ctx context.Context, templates []envTemplate, port int) {
+	setWiring("", true)
 	for _, t := range templates {
 		if err := resolveAndSet(t); err != nil {
 			logrus.WithError(err).Errorf("proxy: initial token resolve failed for %s", t.Name)
@@ -332,71 +192,49 @@ func startEnvRefresh(ctx context.Context, templates []envTemplate, port int) {
 		logrus.WithError(err).Warn("proxy: failed to persist proxy state")
 	}
 
-	wiring.fallback = true
-	wiring.shim = nil
-	wiring.port = port
-	wiring.templates = templates
-
-	go refreshLoop(ctx)
+	go refreshLoop(ctx, templates)
 }
 
 func collectTemplates(names ...string) []envTemplate {
 	var out []envTemplate
 	for _, name := range names {
-		if t, ok := templateOf(name, os.Getenv(name)); ok {
-			out = append(out, t)
+		raw := os.Getenv(name)
+		if raw == "" {
+			continue
 		}
+		matches := fileDirectiveRe.FindAllStringSubmatch(raw, -1)
+		if matches == nil {
+			continue
+		}
+		if len(matches) > 1 {
+			logrus.Warnf("proxy: %s contains %d {{file(...)}} directives; only one is supported", name, len(matches))
+			continue
+		}
+		out = append(out, envTemplate{
+			Name:     name,
+			Template: raw,
+			FilePath: matches[0][1],
+		})
+		logrus.Infof("proxy: detected {{file(...)}} directive in %s, will refresh token from %s", name, matches[0][1])
 	}
 	return out
 }
 
-// templateOf returns the template of a proxy variable whose value carries one
-// {{file(...)}} directive.
-func templateOf(name, raw string) (envTemplate, bool) {
-	if raw == "" {
-		return envTemplate{}, false
-	}
-	matches := fileDirectiveRe.FindAllStringSubmatch(raw, -1)
-	if matches == nil {
-		return envTemplate{}, false
-	}
-	if len(matches) > 1 {
-		logrus.Warnf("proxy: %s contains %d {{file(...)}} directives; only one is supported", name, len(matches))
-		return envTemplate{}, false
-	}
-	logrus.Infof("proxy: detected {{file(...)}} directive in %s, will refresh token from %s", name, matches[0][1])
-	return envTemplate{
-		Name:     name,
-		Template: raw,
-		FilePath: matches[0][1],
-	}, true
-}
-
 var mu sync.Mutex
 
-// resolve returns the template with the token read from its file.
-func resolve(t envTemplate) (string, error) {
+func resolveAndSet(t envTemplate) error {
 	data, err := os.ReadFile(t.FilePath)
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", t.FilePath, err)
+		return fmt.Errorf("read %s: %w", t.FilePath, err)
 	}
 	token := strings.TrimSpace(string(data))
-	return fileDirectiveRe.ReplaceAllString(t.Template, token), nil
-}
-
-func resolveAndSet(t envTemplate) error {
-	resolved, err := resolve(t)
-	if err != nil {
-		return err
-	}
+	resolved := fileDirectiveRe.ReplaceAllString(t.Template, token)
 	mu.Lock()
 	defer mu.Unlock()
 	return os.Setenv(t.Name, resolved)
 }
 
-// refreshLoop re-resolves the current templates, which an environment reload
-// may have replaced, on every tick.
-func refreshLoop(ctx context.Context) {
+func refreshLoop(ctx context.Context, templates []envTemplate) {
 	ticker := time.NewTicker(refreshInterval)
 	defer ticker.Stop()
 
@@ -406,9 +244,6 @@ func refreshLoop(ctx context.Context) {
 			logrus.Info("proxy: token refresh stopped")
 			return
 		case <-ticker.C:
-			wiring.Lock()
-			templates := append([]envTemplate(nil), wiring.templates...)
-			wiring.Unlock()
 			for _, t := range templates {
 				if err := resolveAndSet(t); err != nil {
 					logrus.WithError(err).Warnf("proxy: failed to refresh token for %s", t.Name)
@@ -468,4 +303,85 @@ func loadState() proxyState {
 		return proxyState{}
 	}
 	return state
+}
+
+// wiring is what Start set up at boot, read by an environment reload.
+var wiring struct {
+	sync.Mutex
+	localURL string // the local proxy address, empty when it is not running
+	fallback bool   // the token is resolved into the environment on a timer
+}
+
+func setWiring(localURL string, fallback bool) {
+	wiring.Lock()
+	defer wiring.Unlock()
+	wiring.localURL = localURL
+	wiring.fallback = fallback
+}
+
+// AdoptEnvironment rewrites the proxy variables of an environment about to be
+// applied to this process (an environment reload) the way Start rewrote them
+// at boot. The host hands the guest its complete environment again, with
+// HTTP(S)_PROXY as the raw {{file(...)}} template: applied as is, it replaces
+// the local proxy address and breaks every process started afterwards.
+//
+// With the local proxy running, each variable carrying a directive is set to
+// its address, and NO_PROXY keeps the loopback hosts. In the fallback mode the
+// token is resolved into the value. With nothing wired at boot, or for a
+// variable without a directive, the environment is applied as given.
+func AdoptEnvironment(env map[string]string) {
+	wiring.Lock()
+	localURL, fallback := wiring.localURL, wiring.fallback
+	wiring.Unlock()
+	if localURL == "" && !fallback {
+		return
+	}
+
+	adopted := false
+	for _, name := range proxyEnvNames {
+		raw := env[name]
+		matches := fileDirectiveRe.FindAllStringSubmatch(raw, -1)
+		if len(matches) != 1 {
+			continue
+		}
+		if localURL != "" {
+			env[name] = localURL
+			adopted = true
+			continue
+		}
+		data, err := os.ReadFile(matches[0][1])
+		if err != nil {
+			logrus.WithError(err).Errorf("proxy: token resolve failed for %s", name)
+			continue
+		}
+		env[name] = fileDirectiveRe.ReplaceAllString(raw, strings.TrimSpace(string(data)))
+	}
+	if !adopted {
+		return
+	}
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if current, ok := env[name]; ok {
+			env[name] = withLoopbackHosts(current)
+		}
+	}
+}
+
+// withLoopbackHosts returns the NO_PROXY value list with the loopback hosts
+// the local proxy depends on added.
+func withLoopbackHosts(list string) string {
+	existing := make(map[string]bool)
+	for _, entry := range strings.Split(list, ",") {
+		existing[strings.TrimSpace(entry)] = true
+	}
+	for _, host := range loopbackHosts {
+		if existing[host] {
+			continue
+		}
+		if list == "" {
+			list = host
+		} else {
+			list += "," + host
+		}
+	}
+	return list
 }

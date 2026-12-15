@@ -188,7 +188,7 @@ func TestReloadKeepsTheProxyVariablesOnTheLocalProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	_ = ln.Close()
 
 	t.Setenv("SANDBOX_LOCAL_PROXY_PORT", strconv.Itoa(port))
 	t.Setenv("SANDBOX_PROXY_STATE_FILE", filepath.Join(dir, "state.json"))
@@ -197,7 +197,7 @@ func TestReloadKeepsTheProxyVariablesOnTheLocalProxy(t *testing.T) {
 	}
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("no_proxy", "")
-	t.Cleanup(func() { os.Unsetenv("RELOAD_TEST_FORK") })
+	t.Cleanup(func() { _ = os.Unsetenv("RELOAD_TEST_FORK") })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

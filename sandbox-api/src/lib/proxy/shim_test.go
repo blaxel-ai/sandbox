@@ -72,8 +72,8 @@ func TestReadToken_KeepsPreviousTokenWhenFileIsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := newShim(upstreamProxy{TokenFile: tokenFile})
-	if got, err := s.readToken(s.upstream().TokenFile, false); err != nil || got != good {
+	s := &shim{up: upstreamProxy{TokenFile: tokenFile}}
+	if got, err := s.readToken(false); err != nil || got != good {
 		t.Fatalf("first read: got %q, err %v", got, err)
 	}
 
@@ -83,7 +83,7 @@ func TestReadToken_KeepsPreviousTokenWhenFileIsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.readToken(s.upstream().TokenFile, true)
+	got, err := s.readToken(true)
 	if err != nil {
 		t.Fatalf("unexpected error %v", err)
 	}
@@ -99,8 +99,8 @@ func TestReadToken_CachesThenReloadsOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := newShim(upstreamProxy{TokenFile: tokenFile})
-	if _, err := s.readToken(s.upstream().TokenFile, false); err != nil {
+	s := &shim{up: upstreamProxy{TokenFile: tokenFile}}
+	if _, err := s.readToken(false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -108,10 +108,10 @@ func TestReadToken_CachesThenReloadsOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, _ := s.readToken(s.upstream().TokenFile, false); got != "first" {
+	if got, _ := s.readToken(false); got != "first" {
 		t.Errorf("cached read: got %q, want the cached token", got)
 	}
-	if got, _ := s.readToken(s.upstream().TokenFile, true); got != "second" {
+	if got, _ := s.readToken(true); got != "second" {
 		t.Errorf("forced reload: got %q, want the rotated token", got)
 	}
 }
@@ -123,8 +123,8 @@ func TestReadToken_PicksUpRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := newShim(upstreamProxy{TokenFile: tokenFile})
-	if _, err := s.readToken(s.upstream().TokenFile, false); err != nil {
+	s := &shim{up: upstreamProxy{TokenFile: tokenFile}}
+	if _, err := s.readToken(false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +135,7 @@ func TestReadToken_PicksUpRotation(t *testing.T) {
 	s.cached, s.cachedAt = "", time.Time{}
 	s.mu.Unlock()
 
-	got, err := s.readToken(s.upstream().TokenFile, false)
+	got, err := s.readToken(false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +145,8 @@ func TestReadToken_PicksUpRotation(t *testing.T) {
 }
 
 func TestReadToken_MissingFile(t *testing.T) {
-	s := newShim(upstreamProxy{TokenFile: "/no/such/token"})
-	if _, err := s.readToken(s.upstream().TokenFile, false); err == nil {
+	s := &shim{up: upstreamProxy{TokenFile: "/no/such/token"}}
+	if _, err := s.readToken(false); err == nil {
 		t.Error("expected an error when no token was ever read")
 	}
 }
@@ -158,7 +158,7 @@ func TestAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := newShim(upstreamProxy{Username: "none", TokenFile: tokenFile})
+	s := &shim{up: upstreamProxy{Username: "none", TokenFile: tokenFile}}
 	got, err := s.authorization(false)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestAuthorization(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
-	s = newShim(upstreamProxy{TokenInUser: true, TokenFile: tokenFile})
+	s = &shim{up: upstreamProxy{TokenInUser: true, TokenFile: tokenFile}}
 	got, err = s.authorization(false)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func startTestShim(t *testing.T, upstreamAddr, tokenFile string) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	s := newShim(upstreamProxy{Addr: upstreamAddr, Username: "none", TokenFile: tokenFile})
+	s := &shim{up: upstreamProxy{Addr: upstreamAddr, Username: "none", TokenFile: tokenFile}}
 	go s.serve(ctx, ln)
 
 	return "http://" + ln.Addr().String()
