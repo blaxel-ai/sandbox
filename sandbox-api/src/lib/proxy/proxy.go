@@ -113,6 +113,7 @@ func startShim(ctx context.Context, templates []envTemplate, port int) error {
 	// localhost rather than a literal address: the shim listens on both
 	// loopback families, so a client is free to resolve it either way.
 	localURL := fmt.Sprintf("http://localhost:%d", port)
+	setWiring(localURL, false)
 	for _, t := range templates {
 		if err := os.Setenv(t.Name, localURL); err != nil {
 			logrus.WithError(err).Warnf("proxy: failed to set %s", t.Name)
@@ -180,6 +181,7 @@ func ensureLoopbackBypass() {
 // and re-resolve it on a timer. Processes started before a rotation keep a
 // stale credential, which is why it is only a fallback.
 func startEnvRefresh(ctx context.Context, templates []envTemplate, port int) {
+	setWiring("", true)
 	for _, t := range templates {
 		if err := resolveAndSet(t); err != nil {
 			logrus.WithError(err).Errorf("proxy: initial token resolve failed for %s", t.Name)
@@ -301,4 +303,85 @@ func loadState() proxyState {
 		return proxyState{}
 	}
 	return state
+}
+
+// wiring is what Start set up at boot, read by an environment reload.
+var wiring struct {
+	sync.Mutex
+	localURL string // the local proxy address, empty when it is not running
+	fallback bool   // the token is resolved into the environment on a timer
+}
+
+func setWiring(localURL string, fallback bool) {
+	wiring.Lock()
+	defer wiring.Unlock()
+	wiring.localURL = localURL
+	wiring.fallback = fallback
+}
+
+// AdoptEnvironment rewrites the proxy variables of an environment about to be
+// applied to this process (an environment reload) the way Start rewrote them
+// at boot. The host hands the guest its complete environment again, with
+// HTTP(S)_PROXY as the raw {{file(...)}} template: applied as is, it replaces
+// the local proxy address and breaks every process started afterwards.
+//
+// With the local proxy running, each variable carrying a directive is set to
+// its address, and NO_PROXY keeps the loopback hosts. In the fallback mode the
+// token is resolved into the value. With nothing wired at boot, or for a
+// variable without a directive, the environment is applied as given.
+func AdoptEnvironment(env map[string]string) {
+	wiring.Lock()
+	localURL, fallback := wiring.localURL, wiring.fallback
+	wiring.Unlock()
+	if localURL == "" && !fallback {
+		return
+	}
+
+	adopted := false
+	for _, name := range proxyEnvNames {
+		raw := env[name]
+		matches := fileDirectiveRe.FindAllStringSubmatch(raw, -1)
+		if len(matches) != 1 {
+			continue
+		}
+		if localURL != "" {
+			env[name] = localURL
+			adopted = true
+			continue
+		}
+		data, err := os.ReadFile(matches[0][1])
+		if err != nil {
+			logrus.WithError(err).Errorf("proxy: token resolve failed for %s", name)
+			continue
+		}
+		env[name] = fileDirectiveRe.ReplaceAllString(raw, strings.TrimSpace(string(data)))
+	}
+	if !adopted {
+		return
+	}
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		if current, ok := env[name]; ok {
+			env[name] = withLoopbackHosts(current)
+		}
+	}
+}
+
+// withLoopbackHosts returns the NO_PROXY value list with the loopback hosts
+// the local proxy depends on added.
+func withLoopbackHosts(list string) string {
+	existing := make(map[string]bool)
+	for _, entry := range strings.Split(list, ",") {
+		existing[strings.TrimSpace(entry)] = true
+	}
+	for _, host := range loopbackHosts {
+		if existing[host] {
+			continue
+		}
+		if list == "" {
+			list = host
+		} else {
+			list += "," + host
+		}
+	}
+	return list
 }
