@@ -1,13 +1,18 @@
 package handler
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/blaxel-ai/sandbox-api/src/lib/proxy"
 )
 
 func performReload(t *testing.T, h *EnvironmentHandler) *httptest.ResponseRecorder {
@@ -163,5 +168,71 @@ func TestReloadWithoutMetadata(t *testing.T) {
 	}
 	if got := os.Getenv("RELOAD_TEST_NO_METADATA"); got != "inherited" {
 		t.Fatalf("RELOAD_TEST_NO_METADATA = %q, want %q", got, "inherited")
+	}
+}
+
+// A reload re-applies the host's proxy variables as the raw {{file(...)}}
+// template. They must stay on the local proxy sandbox-api started at boot, or
+// every process started afterwards loses its egress (every fork of a proxied
+// sandbox reloads its environment).
+func TestReloadKeepsTheProxyVariablesOnTheLocalProxy(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	template := "http://none:{{file(" + tokenFile + ")}}@proxy.internal:3128"
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	t.Setenv("SANDBOX_LOCAL_PROXY_PORT", strconv.Itoa(port))
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", filepath.Join(dir, "state.json"))
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		t.Setenv(name, template)
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	t.Cleanup(func() { _ = os.Unsetenv("RELOAD_TEST_FORK") })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	proxy.Start(ctx)
+
+	local := "http://localhost:" + strconv.Itoa(port)
+	doc := filepath.Join(dir, "metadata")
+	t.Setenv("BL_METADATA_PATH", doc)
+	metadata, err := json.Marshal(map[string]any{
+		"generation": 2,
+		"environment": map[string]string{
+			"HTTP_PROXY":       template,
+			"http_proxy":       template,
+			"HTTPS_PROXY":      template,
+			"https_proxy":      template,
+			"RELOAD_TEST_FORK": "fork",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(doc, metadata, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewEnvironmentHandler().Reload(); err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
+
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		if got := os.Getenv(name); got != local {
+			t.Errorf("%s = %q, want the local proxy %q", name, got, local)
+		}
+	}
+	if got := os.Getenv("RELOAD_TEST_FORK"); got != "fork" {
+		t.Errorf("RELOAD_TEST_FORK = %q, want %q", got, "fork")
 	}
 }
