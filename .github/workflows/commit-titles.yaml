@@ -4,7 +4,9 @@ name: Commit titles
 # the commits on main, and silently skips any it cannot parse. PRs are squash
 # merged: the commit on main takes the PR title, or the commit title when the
 # PR has a single commit. Both must read "type(scope): summary"
-# (https://www.conventionalcommits.org/).
+# (https://www.conventionalcommits.org/). Only feat, fix, perf, revert and
+# breaking changes ("!") cut a release (changelog-sections in
+# release-please-config.json); dependency bumps that ship go in as fix(deps).
 on:
   pull_request:
     branches:
