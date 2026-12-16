@@ -20,6 +20,7 @@ import (
 	"github.com/blaxel-ai/sandbox-api/src/handler/constants"
 	"github.com/blaxel-ai/sandbox-api/src/lib/blaxel"
 	"github.com/blaxel-ai/sandbox-api/src/lib/identity"
+	"github.com/blaxel-ai/sandbox-api/src/lib/lifecycle"
 	"github.com/blaxel-ai/sandbox-api/src/lib/oom"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -595,7 +596,7 @@ func (pm *ProcessManager) StartProcessWithOptions(opts StartOptions, command str
 		reservation.pendingFile = pendingFile
 	}
 	// Start the process
-	if err := cmd.Start(); err != nil {
+	if err := lifecycle.StartChild(cmd); err != nil {
 		return "", err
 	}
 
@@ -1096,7 +1097,7 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 		stderrFile.Close()
 		return "", fmt.Errorf("restart canceled by explicit termination")
 	}
-	if err := cmd.Start(); err != nil {
+	if err := lifecycle.StartChild(cmd); err != nil {
 		pm.mu.Unlock()
 		stdoutFile.Close()
 		stderrFile.Close()
