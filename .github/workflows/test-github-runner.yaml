@@ -1,0 +1,24 @@
+name: Test github-runner scripts
+
+on:
+  pull_request:
+    paths:
+      - 'hub/github-runner/**'
+      - '.github/workflows/test-github-runner.yaml'
+  push:
+    branches: [main, develop]
+    paths:
+      - 'hub/github-runner/**'
+      - '.github/workflows/test-github-runner.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - name: Test the runner work folder mount
+        run: sh hub/github-runner/mount_work_test.sh
