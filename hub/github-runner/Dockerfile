@@ -75,6 +75,7 @@ COPY hub/github-runner/start-runner.sh /usr/local/bin/start-runner
 COPY hub/github-runner/job-started.sh /usr/local/bin/job-started.sh
 COPY hub/github-runner/clear-binfmt-misc.sh /usr/local/bin/clear-binfmt-misc
 COPY hub/github-runner/stop-job-processes.sh /usr/local/bin/stop-job-processes
-RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh /usr/local/bin/clear-binfmt-misc /usr/local/bin/stop-job-processes
+COPY hub/github-runner/mount-work.sh /usr/local/bin/mount-work
+RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh /usr/local/bin/clear-binfmt-misc /usr/local/bin/stop-job-processes /usr/local/bin/mount-work
 
 ENTRYPOINT ["/entrypoint.sh"]
