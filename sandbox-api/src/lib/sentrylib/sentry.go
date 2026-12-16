@@ -72,14 +72,15 @@ func Init(disabled bool) func() {
 	}
 
 	err := sentry.Init(sentry.ClientOptions{
-		Dsn:                    dsn,
-		Environment:            env,
-		Release:                "sandbox-api@" + Version,
-		AttachStacktrace:       true,
-		EnableTracing:          true,
-		TracesSampleRate:       traceRate,
-		BeforeSend:             stripRequest,
-		BeforeSendTransaction:  stripRequest,
+		Dsn:                   dsn,
+		Environment:           env,
+		Release:               "sandbox-api@" + Version,
+		AttachStacktrace:      true,
+		EnableTracing:         true,
+		TracesSampleRate:      traceRate,
+		TracesSampler:         tracesSampler(traceRate),
+		BeforeSend:            stripRequest,
+		BeforeSendTransaction: stripRequest,
 	})
 	if err != nil {
 		logrus.WithError(err).Warn("Sentry initialisation failed – continuing without Sentry")
@@ -113,6 +114,27 @@ func Init(disabled bool) func() {
 	return func() {
 		defer func() { _ = recover() }()
 		sentry.Flush(2 * time.Second)
+	}
+}
+
+// untracedRoutes never get a trace. The upload for POST /standby leaves as the
+// VM pauses, and its reply, through the sandbox's proxy, wakes the VM straight
+// back up; POST /resume is the matching wake.
+var untracedRoutes = map[string]bool{"POST /standby": true, "POST /resume": true}
+
+// tracesSampler drops untracedRoutes and otherwise samples as TracesSampleRate
+// would: the parent's decision when there is one, else rate.
+func tracesSampler(rate float64) sentry.TracesSampler {
+	return func(ctx sentry.SamplingContext) float64 {
+		switch {
+		case untracedRoutes[ctx.Span.Name]:
+			return 0
+		case ctx.ParentSampled == sentry.SampledTrue:
+			return 1
+		case ctx.ParentSampled == sentry.SampledFalse:
+			return 0
+		}
+		return rate
 	}
 }
 
@@ -174,4 +196,3 @@ func DistributionMetric(name string, value float64, unit string, attrs ...attrib
 	}
 	meter.Distribution(name, value, opts...)
 }
-

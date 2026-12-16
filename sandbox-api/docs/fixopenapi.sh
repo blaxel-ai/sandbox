@@ -26,3 +26,34 @@ yq eval '.paths."/process/{identifier}/logs/stream".get.responses."200".content.
 for status in 400 404 409 500; do
   STATUS="$status" yq eval '.paths."/process/{identifier}/logs/stream".get.responses[strenv(STATUS)].content = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}' -i openapi.yml
 done
+
+# The process.exited webhook body is sent by sandbox-api, not returned by a
+# route, so swag never emits it. Declare it here so the SDKs generate its type.
+# TestExitEventMatchesSpec keeps it in sync with exitEvent in process/callback.go.
+# x-webhook marks it as a webhook body, so generators that prune schemas no
+# route references keep it.
+yq eval '.components.schemas.ProcessExitedEvent = {
+  "type": "object",
+  "x-webhook": "process.exited",
+  "description": "Body of the process.exited webhook, POSTed to the callbackUrl of POST /process when the process ends for good (not on auto-restart). Headers: X-Blaxel-Signature is sha256=<hex HMAC-SHA256 of the raw body, keyed with callbackSecret>, X-Blaxel-Timestamp is the send time in Unix seconds. Verify the signature on the raw body before parsing it.",
+  "required": ["type", "pid", "name", "command", "exitCode", "status", "startedAt", "completedAt", "timestamp"],
+  "properties": {
+    "type": {"type": "string", "enum": ["process.exited"], "example": "process.exited"},
+    "sandbox": {"type": "string", "description": "Name of the sandbox the process ran in, when known", "example": "my-sandbox"},
+    "pid": {"type": "string", "example": "1234"},
+    "name": {"type": "string", "example": "my-process"},
+    "command": {"type": "string", "example": "npm run build"},
+    "exitCode": {"type": "integer", "description": "Exit status; 128+N when signal N ended the process (137 for SIGKILL), -1 when unknown", "example": 0},
+    "signal": {"type": "string", "description": "Signal that ended the process, when one did", "example": "SIGKILL"},
+    "exitReason": {"type": "string", "enum": ["exited", "signal", "timeout", "disk_full", "unknown"], "description": "Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read", "example": "exited"},
+    "status": {"type": "string", "enum": ["completed", "failed", "killed", "stopped"], "description": "Final status of the process", "example": "completed"},
+    "startedAt": {"type": "string", "description": "Start time (RFC 3339)", "example": "2026-01-01T12:00:00Z"},
+    "completedAt": {"type": "string", "nullable": true, "description": "End time (RFC 3339)", "example": "2026-01-01T12:00:05Z"},
+    "timestamp": {"type": "integer", "format": "int64", "description": "Send time in Unix seconds, same value as the X-Blaxel-Timestamp header", "example": 1767268805}
+  }
+}' -i openapi.yml
+
+# swag sorts properties by name, and generated SDK constructors (Python attrs)
+# take optional fields positionally in that order. Keep the callback fields
+# last so they do not shift the position of existing ones such as env.
+yq eval '.components.schemas.ProcessRequest.properties |= (with_entries(select(.key | test("^callback") | not)) * with_entries(select(.key | test("^callback"))))' -i openapi.yml

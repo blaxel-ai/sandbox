@@ -14,7 +14,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -518,7 +517,7 @@ func download(ctx context.Context, url string) (io.ReadCloser, int64, error) {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		defer response.Body.Close()
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		return nil, 0, fmt.Errorf("archive download rejected with status %d: %s", response.StatusCode, redactAnswer(message))
+		return nil, 0, rejection("archive download rejected", response.StatusCode, message)
 	}
 	return response.Body, response.ContentLength, nil
 }
@@ -1184,36 +1183,6 @@ func redactURL(err error) error {
 		return fmt.Errorf("%s %s: %w", urlErr.Op, archiveIdentity(urlErr.URL), urlErr.Err)
 	}
 	return err
-}
-
-// signedMaterial matches the parts of a storage error document that quote the
-// request back: an S3 SignatureDoesNotMatch answers with the canonical request
-// and the string that was signed, both of which carry the credential and the
-// signed query of the presigned URL.
-var signedMaterial = func() []*regexp.Regexp {
-	names := []string{"StringToSign", "StringToSignBytes", "CanonicalRequest", "CanonicalRequestBytes", "AWSAccessKeyId"}
-	patterns := make([]*regexp.Regexp, 0, len(names))
-	for _, name := range names {
-		patterns = append(patterns, regexp.MustCompile(`(?is)<`+name+`>.*?</`+name+`>`))
-	}
-	return patterns
-}()
-
-// signedParameter matches a signed query parameter wherever it appears in a
-// storage answer, since not every store wraps it in an element.
-var signedParameter = regexp.MustCompile(`(?i)(x-amz-signature|x-amz-credential|x-amz-security-token|awsaccesskeyid|signature)=[^&\s"'<]*`)
-
-// redactAnswer is a storage answer as it may be reported: what the store said
-// went wrong, without the credential it may have quoted back. The answer of a
-// failed transfer reaches an error message, a log line and /archive/status,
-// and the URL it is about is presigned - a signature copied out of one of
-// those is a usable key to the archive until it expires.
-func redactAnswer(body []byte) string {
-	answer := string(body)
-	for _, pattern := range signedMaterial {
-		answer = pattern.ReplaceAllString(answer, "[redacted]")
-	}
-	return signedParameter.ReplaceAllString(answer, "$1=[redacted]")
 }
 
 // archiveIdentity is what a presigned URL says about which object it points to:
