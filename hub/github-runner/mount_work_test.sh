@@ -27,7 +27,18 @@ make_case() {
 printf '%s\n' "\$*" >>"$case_dir/mount.log"
 [ ! -f "$case_dir/mount.fail" ]
 EOF
-  chmod +x "$case_dir/bin/mount"
+  # umount drops the target and everything under it from mountinfo, unless
+  # umount.fail exists (a mount that cannot be removed).
+  cat >"$case_dir/bin/umount" <<EOF
+#!/bin/sh
+for target; do :; done
+printf '%s\\n' "\$*" >>"$case_dir/umount.log"
+[ ! -f "$case_dir/umount.fail" ] || exit 1
+awk -v mp="\$target" '!(\$5 == mp || index(\$5, mp "/") == 1)' "$case_dir/mountinfo" >"$case_dir/mountinfo.next"
+mv "$case_dir/mountinfo.next" "$case_dir/mountinfo"
+EOF
+  : >"$case_dir/umount.log"
+  chmod +x "$case_dir/bin/mount" "$case_dir/bin/umount"
 }
 
 run_case() {
@@ -53,19 +64,45 @@ run_case fresh || fail "fresh: mount-work failed"
 [ "$(cat "$tmp/fresh/mount.log")" = "--bind $tmp/fresh/runner/work $tmp/fresh/actions-runner/_work" ] ||
   fail "fresh: wrong mount call: $(cat "$tmp/fresh/mount.log")"
 
-# A reused sandbox: _work is already mounted, and its files stay.
+# A reused sandbox: the mount left by the last start is removed and the
+# cleaned work tree bound again, so nothing a job mounted there survives.
 make_case mounted
-mkdir -p "$tmp/mounted/actions-runner/_work/repo"
 printf '120 30 0:50 /work %s rw,relatime - ext4 /dev/vdb rw\n' "$tmp/mounted/actions-runner/_work" >"$tmp/mounted/mountinfo"
 run_case mounted || fail "mounted: mount-work failed"
-[ ! -s "$tmp/mounted/mount.log" ] || fail "mounted: mount called again: $(cat "$tmp/mounted/mount.log")"
-[ -d "$tmp/mounted/actions-runner/_work/repo" ] || fail "mounted: the mounted work tree was cleared"
+[ "$(cat "$tmp/mounted/umount.log")" = "-R $tmp/mounted/actions-runner/_work" ] || fail "mounted: wrong umount calls: $(cat "$tmp/mounted/umount.log")"
+[ "$(cat "$tmp/mounted/mount.log")" = "--bind $tmp/mounted/runner/work $tmp/mounted/actions-runner/_work" ] ||
+  fail "mounted: work tree not bound again: $(cat "$tmp/mounted/mount.log")"
 
-# A mount whose path only starts like _work does not count.
+# A job stacked its own tree on _work: it is removed too.
+make_case stacked
+cat >"$tmp/stacked/mountinfo" <<EOF
+120 30 0:50 /work $tmp/stacked/actions-runner/_work rw,relatime - ext4 /dev/vdb rw
+121 120 0:60 / $tmp/stacked/actions-runner/_work rw,relatime - tmpfs tmpfs rw
+EOF
+run_case stacked || fail "stacked: mount-work failed"
+[ ! -s "$tmp/stacked/mountinfo" ] || fail "stacked: a mount is left: $(cat "$tmp/stacked/mountinfo")"
+[ -s "$tmp/stacked/mount.log" ] || fail "stacked: work tree not bound again"
+
+# A job mounted something under _work: it is removed.
+make_case nested
+printf '121 30 0:60 / %s rw,relatime - tmpfs tmpfs rw\n' "$tmp/nested/actions-runner/_work/repo/repo" >"$tmp/nested/mountinfo"
+run_case nested || fail "nested: mount-work failed"
+[ -s "$tmp/nested/umount.log" ] || fail "nested: the mount under _work was kept"
+[ ! -s "$tmp/nested/mountinfo" ] || fail "nested: a mount is left"
+
+# A mount elsewhere that only shares the prefix is not touched.
 make_case prefix
-printf '120 30 0:50 /work %s rw,relatime - ext4 /dev/vdb rw\n' "$tmp/prefix/actions-runner/_work/inner" >"$tmp/prefix/mountinfo"
+printf '120 30 0:50 /work %s rw,relatime - ext4 /dev/vdb rw\n' "$tmp/prefix/actions-runner/_work2" >"$tmp/prefix/mountinfo"
 run_case prefix || fail "prefix: mount-work failed"
-[ -s "$tmp/prefix/mount.log" ] || fail "prefix: _work was taken for mounted"
+[ ! -s "$tmp/prefix/umount.log" ] || fail "prefix: unmounted $(cat "$tmp/prefix/umount.log")"
+
+# A mount that cannot be removed stops the runner from starting.
+make_case stuck
+printf '121 30 0:60 / %s rw,relatime - tmpfs tmpfs rw\n' "$tmp/stuck/actions-runner/_work" >"$tmp/stuck/mountinfo"
+: >"$tmp/stuck/umount.fail"
+if run_case stuck; then fail "stuck: mount-work succeeded with a foreign mount on _work"; fi
+[ ! -s "$tmp/stuck/mount.log" ] || fail "stuck: bound the work tree over a foreign mount"
+grep -q 'not starting the runner' "$tmp/stuck/stderr" || fail "stuck: no error"
 
 # Where bind mounts are refused, the runner still starts, behind a symlink.
 make_case refused
