@@ -1,0 +1,52 @@
+name: Commit titles
+
+# release-please builds CHANGELOG.md and the next version from the titles of
+# the commits on main, and silently skips any it cannot parse. PRs are squash
+# merged: the commit on main takes the PR title, or the commit title when the
+# PR has a single commit. Both must read "type(scope): summary"
+# (https://www.conventionalcommits.org/). Only feat, fix, perf, revert and
+# breaking changes ("!") cut a release (changelog-sections in
+# release-please-config.json); dependency bumps that ship go in as fix(deps).
+on:
+  pull_request:
+    branches:
+      - main
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  conventional:
+    # The devstack guardrail sync merges its own PRs; they stay out of the changelog.
+    if: github.event.pull_request.user.login != 'blaxel-org-standards[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the PR title and the squash commit title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          COMMITS: ${{ github.event.pull_request.commits }}
+        run: |
+          pattern='^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)(\([a-zA-Z0-9_./-]+\))?!?: .+'
+          bad=0
+          if ! grep -Eq "$pattern" <<< "$TITLE"; then
+            echo "PR title is not conventional: $TITLE"
+            bad=1
+          fi
+          if [ "$COMMITS" = 1 ]; then
+            commit=$(gh api "repos/$REPO/pulls/$NUMBER/commits" --jq '.[0].commit.message' | head -n1)
+            if ! grep -Eq "$pattern" <<< "$commit"; then
+              echo "Commit title is not conventional (a one-commit PR is squashed with it): $commit"
+              bad=1
+            fi
+          fi
+          if [ "$bad" = 1 ]; then
+            echo "release-please would leave this change out of the changelog."
+            echo "Reword as 'type(scope): summary', e.g. 'fix(sandbox-api): ...'."
+            exit 1
+          fi
+          echo "Titles are conventional."
