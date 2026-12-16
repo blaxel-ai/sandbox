@@ -24,15 +24,19 @@ RUN apt-get update -qq \
     iptables \
     jq \
     lsb-release \
+    netcat-openbsd \
     python3 \
     python3-pip \
     python3-venv \
+    shellcheck \
     sudo \
     unzip \
+    wget \
     xz-utils \
     zip \
     zstd \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && command -v nc wget shellcheck >/dev/null
 
 RUN update-alternatives --set iptables /usr/sbin/iptables-legacy \
   && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
