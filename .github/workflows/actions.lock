@@ -31,6 +31,8 @@ workflows:
         - 'actions/setup-go@v5.6.0'
         - 'actions/upload-artifact@v4.6.2'
         - 'softprops/action-gh-release@v2.6.2'
+    '.github/workflows/test-github-runner.yaml':
+        - 'actions/checkout@v4.4.0'
     '.github/workflows/test-hub-metadata.yaml':
         - 'actions/checkout@v4.4.0'
     '.github/workflows/test.yaml':

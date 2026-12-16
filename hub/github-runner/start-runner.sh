@@ -127,11 +127,8 @@ if [ "$(readlink "$home/.cache" 2>/dev/null)" != "$base/cache/xdg" ]; then
   ln -s "$base/cache/xdg" "$home/.cache"
 fi
 
+/usr/local/bin/mount-work "$base/work" /actions-runner/_work
 cd /actions-runner
-if [ ! -L _work ] || [ "$(readlink _work)" != "$base/work" ]; then
-  rm -rf _work
-  ln -s "$base/work" _work
-fi
 
 set --
 for name in LC_ALL TZ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
