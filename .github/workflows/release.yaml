@@ -10,6 +10,7 @@ on:
     paths:
       - 'sandbox-api/**'
   # Dispatched on develop by merge-to-develop.yml (deploy-to-dev label).
+  # vX.Y.Z tags come from release-please.yml, or can be pushed by hand.
   workflow_dispatch:
 
 permissions:
@@ -113,14 +114,31 @@ jobs:
         run: |
           gh release delete ${{ github.ref_name }} --yes --cleanup-tag 2>/dev/null || true
 
-      - name: Create Release
+      - name: Create branch release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2.6.2
         with:
           tag_name: ${{ steps.version.outputs.version }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && format('Sandbox API {0}', steps.version.outputs.version) || format('Sandbox API ({0})', steps.version.outputs.version) }}
+          name: ${{ format('Sandbox API ({0})', steps.version.outputs.version) }}
           draft: false
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') || contains(steps.version.outputs.version, '-') }}
-          generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/') }}
-          body: ${{ !startsWith(github.ref, 'refs/tags/') && format('Automated build from {0} branch at commit {1}', github.ref_name, github.sha) || '' }}
+          prerelease: true
+          body: ${{ format('Automated build from {0} branch at commit {1}', github.ref_name, github.sha) }}
           files: |
             release/*
+
+      # release-please.yml creates the tag release as a draft with its changelog,
+      # so "latest" (what sandbox-api upgrades to) never points at a release
+      # without binaries. A tag pushed by hand has no release yet: make one.
+      - name: Attach binaries to the tag release and publish it
+        if: startsWith(github.ref, 'refs/tags/')
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
+          gh release upload "$TAG" ./* --repo "$GITHUB_REPOSITORY" --clobber
+          prerelease=false
+          case "$TAG" in *-*) prerelease=true ;; esac
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Sandbox API $TAG" --prerelease="$prerelease" --draft=false

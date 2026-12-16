@@ -1,0 +1,40 @@
+name: Release Please
+
+# Keeps a release PR open with the next version and CHANGELOG.md, built from
+# conventional commits on main. Merging that PR creates the vX.Y.Z tag and a
+# draft GitHub release. The tag push starts release.yaml (binaries, then it
+# publishes the release) and build.yaml (images), as a hand-pushed tag did.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.repository == 'blaxel-ai/sandbox'
+    runs-on: ubuntu-latest
+    steps:
+      # GITHUB_TOKEN can neither open PRs here (org setting) nor start workflows
+      # with the tags it creates. The app token does both.
+      - name: Create a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Run release-please
+        uses: googleapis/release-please-action@v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
