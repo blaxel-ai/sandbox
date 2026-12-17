@@ -1643,6 +1643,8 @@ paths:
         Offsets are absolute: offset N is the Nth byte the stream ever produced. Read a long output in pieces, or follow a running process, by asking for the next range at X-Log-Offset plus the length of the body. Once X-Process-Status is no longer `running` and the offset reaches X-Log-Size, the output is complete.
 
         The sandbox keeps the last 32 MB of each stream at most, and less when many processes share the guest's memory: output before X-Log-Retained-Offset is gone. A request for an offset before it starts at X-Log-Retained-Offset instead and sets X-Log-Truncated.
+
+        A process started with restartOnFailure has a supervisor notice line written to stdout before each automatic restart, as in GET /process/{identifier}/logs, and the raw stdout carries it at the same offsets. The NDJSON stream reports the same notice as a `restart` record, apart from the output.
       parameters:
         - description: Process identifier (PID or name)
           in: path
@@ -2798,7 +2800,7 @@ components:
             type: integer
           type: array
         workingDir:
-          description: "Working directory of the command. Created with its missing parents when it does not exist, like `docker run -w`, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422."
+          description: Working directory of the command. Created with its missing parents when it does not exist, like `docker run -w`, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422.
           example: /home/user
           type: string
         callbackSecret:

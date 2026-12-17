@@ -174,3 +174,47 @@ func padded(i int) string {
 	}
 	return s + "\n"
 }
+
+// A process started with restartOnFailure gets a supervisor notice in stdout
+// before each automatic restart, as GET /process/{identifier}/logs always had.
+// The raw stream reads the same file: it carries the same notice at the same
+// offsets, so a client switching from /logs to ranged reads sees the same text.
+func TestHandleGetProcessLogsRawKeepsRestartNotices(t *testing.T) {
+	useTempLogDir(t)
+	h := NewProcessHandler()
+
+	marker := t.TempDir() + "/ran"
+	command := `if [ -e ` + marker + ` ]; then printf def; exit 0; fi; touch ` + marker + `; printf abc; exit 1`
+	p, err := h.ExecuteProcess(command, "", "raw-restart", nil, true, 30, nil, true, 1, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RestartCount != 1 || p.Status != "completed" {
+		t.Fatalf("restarts %d, status %s", p.RestartCount, p.Status)
+	}
+
+	const notice = "\n[Process failed with exit code 1. Attempting restart 1/1...]\n"
+	want := "abc" + notice + "def"
+	logs, err := h.GetProcessOutput(p.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logs.Stdout != want {
+		t.Fatalf("/logs stdout %q, want %q", logs.Stdout, want)
+	}
+
+	w := rawLogsRequest(t, h, "/process/"+p.PID+"/logs/raw")
+	if w.Code != http.StatusOK || w.Body.String() != want {
+		t.Fatalf("status %d: %q, want %q", w.Code, w.Body.String(), want)
+	}
+	if headerInt(t, w, "X-Log-Size") != int64(len(want)) {
+		t.Fatalf("headers %v", w.Header())
+	}
+
+	// The second run's output starts right after the notice.
+	after := strconv.Itoa(len("abc" + notice))
+	w = rawLogsRequest(t, h, "/process/"+p.PID+"/logs/raw?offset="+after)
+	if w.Code != http.StatusOK || w.Body.String() != "def" {
+		t.Fatalf("status %d: %q", w.Code, w.Body.String())
+	}
+}

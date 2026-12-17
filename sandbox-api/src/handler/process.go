@@ -520,6 +520,7 @@ const (
 // @Description Returns the raw bytes of one output stream of a process, read from its log file, with no size cap other than what the sandbox retains. GET /process/{identifier} and /wait inline only the last 64 KB of each stream and GET /process/{identifier}/logs the last 4 MB; this endpoint returns everything retained, or the range asked for.
 // @Description Offsets are absolute: offset N is the Nth byte the stream ever produced. Read a long output in pieces, or follow a running process, by asking for the next range at X-Log-Offset plus the length of the body. Once X-Process-Status is no longer `running` and the offset reaches X-Log-Size, the output is complete.
 // @Description The sandbox keeps the last 32 MB of each stream at most, and less when many processes share the guest's memory: output before X-Log-Retained-Offset is gone. A request for an offset before it starts at X-Log-Retained-Offset instead and sets X-Log-Truncated.
+// @Description A process started with restartOnFailure has a supervisor notice line written to stdout before each automatic restart, as in GET /process/{identifier}/logs, and the raw stdout carries it at the same offsets. The NDJSON stream reports the same notice as a `restart` record, apart from the output.
 // @Tags process
 // @Produce octet-stream,json
 // @Param identifier path string true "Process identifier (PID or name)"
