@@ -12,6 +12,9 @@ ENV DOCKER_INSECURE_NO_IPTABLES_RAW=1
 # The command-line tools of GitHub's ubuntu-latest image (actions/runner-images,
 # Ubuntu 24.04), so workflows that call them in run steps work unchanged.
 # Language toolchains beyond the default ones are left to the setup-* actions.
+# The hosted image is a full Ubuntu install, so it also has system tools that
+# the ubuntu:24.04 base lacks and its package list does not name (lsof, ps,
+# fuser, less, bc, strace): those are listed here too.
 RUN apt-get update -qq \
   && apt-get install -y -qq --no-install-recommends \
     acl \
@@ -20,6 +23,7 @@ RUN apt-get update -qq \
     aria2 \
     autoconf \
     automake \
+    bc \
     bison \
     brotli \
     build-essential \
@@ -46,6 +50,7 @@ RUN apt-get update -qq \
     iptables \
     iputils-ping \
     jq \
+    less \
     libicu-dev \
     libnss3-tools \
     libsqlite3-dev \
@@ -54,6 +59,7 @@ RUN apt-get update -qq \
     libyaml-dev \
     locales \
     lsb-release \
+    lsof \
     lz4 \
     m4 \
     mediainfo \
@@ -69,6 +75,8 @@ RUN apt-get update -qq \
     pipx \
     pkg-config \
     podman \
+    procps \
+    psmisc \
     python-is-python3 \
     python3 \
     python3-pip \
@@ -79,6 +87,7 @@ RUN apt-get update -qq \
     skopeo \
     sqlite3 \
     sshpass \
+    strace \
     sudo \
     swig \
     telnet \
@@ -96,7 +105,7 @@ RUN apt-get update -qq \
     zstd \
     zsync \
   && rm -rf /var/lib/apt/lists/* \
-  && command -v 7z aria2c cmake dig docker-credential-ecr-login git-ftp mediainfo nc ninja podman rsync shellcheck sqlite3 wget yamllint >/dev/null
+  && command -v 7z aria2c bc cmake dig docker-credential-ecr-login fuser git-ftp less lsof mediainfo nc ninja podman ps rsync shellcheck sqlite3 strace wget yamllint >/dev/null
 
 RUN update-alternatives --set iptables /usr/sbin/iptables-legacy \
   && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
