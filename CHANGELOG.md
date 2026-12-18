@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.96](https://github.com/blaxel-ai/sandbox/compare/v0.2.95...v0.2.96) (2026-12-18)
+
+
+### Features
+
+* **hub:** ship GNU coreutils and openssl in the node image ([#471](https://github.com/blaxel-ai/sandbox/issues/471)) ([65ce5cc](https://github.com/blaxel-ai/sandbox/commit/65ce5cc608fcc3cc88e86dca7a60346bedd28fa8))
+
+
+### Bug Fixes
+
+* **ci:** run merge-to-develop on pull_request so deploy-to-dev works ([#470](https://github.com/blaxel-ai/sandbox/issues/470)) ([8e4446f](https://github.com/blaxel-ai/sandbox/commit/8e4446f01fcc704cbd45f2e7747e316e49f8d37c))
+* **hub:** ship ubuntu-latest's default Node and Yarn in the github-runner image ([#468](https://github.com/blaxel-ai/sandbox/issues/468)) ([84d6200](https://github.com/blaxel-ai/sandbox/commit/84d62003daf76aea2c2947cc17cf25a71eca395d))
+
 ## [0.2.95](https://github.com/blaxel-ai/sandbox/compare/v0.2.94...v0.2.95) (2026-12-18)
 
 
