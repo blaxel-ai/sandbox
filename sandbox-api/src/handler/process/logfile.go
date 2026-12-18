@@ -197,8 +197,8 @@ func residentBytes(info os.FileInfo) int64 {
 
 // MaxInlinedLogBytes is how much of a process' output GET /process inlines per
 // stream, per process: enough to be useful, small enough that listing a hundred
-// chatty processes cannot exhaust the guest's memory. The whole output stays
-// available from GET /process/{id}/logs.
+// chatty processes cannot exhaust the guest's memory. Everything the log files
+// retain stays available from GET /process/{id}/logs/raw.
 const MaxInlinedLogBytes = 64 * 1024
 
 // maxLogLineBytes caps a single line when replaying a log file, so one line
@@ -210,7 +210,8 @@ const maxLogLineBytes = 1024 * 1024
 // encoder copies all of it again, so answering with a whole capped log file
 // would cost several times maxLogFileBytes of heap per call - on a guest with no
 // swap, enough to be OOM-killed for serving output that is already on disk.
-// /process/{id}/logs/stream replays the whole file a line at a time instead.
+// /process/{id}/logs/stream replays the whole file a line at a time instead,
+// and /process/{id}/logs/raw sends it, or any range of it, straight from disk.
 const maxLogsResponseBytes = 4 * 1024 * 1024
 
 func maxLogsResponse() int64 {

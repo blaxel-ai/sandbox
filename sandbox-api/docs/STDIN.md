@@ -28,7 +28,9 @@ For the default text stream, do not reconstruct stdout by stripping prefixes or 
 An unfinished stdout line can contain stderr output or a keepalive marker, and
 its continuation may have no prefix. `GET /process/{name}/logs` returns separate
 `stdout` and `stderr` snapshots, subject to retention and response limits; these
-snapshots are not a streaming protocol transport either.
+snapshots are not a streaming protocol transport either. For one stream's exact
+bytes past those limits, read `GET /process/{name}/logs/raw?stream=stdout` (or
+`stderr`) with `offset`, starting each request where the previous body ended.
 
 Errors:
 

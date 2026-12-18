@@ -1,0 +1,59 @@
+name: Release Please
+
+# Keeps a release PR open with the next version and CHANGELOG.md, built from
+# conventional commits on main. Merging that PR creates the vX.Y.Z tag and a
+# draft GitHub release. The tag push starts release.yaml (binaries, then it
+# publishes the release) and build.yaml (images), as a hand-pushed tag did.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.repository == 'blaxel-ai/sandbox'
+    runs-on: ubuntu-latest
+    steps:
+      # GITHUB_TOKEN can neither open PRs here (org setting) nor start workflows
+      # with the tags it creates. The app token does both.
+      - name: Create a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The release PR proposes the version after the manifest. A vX.Y.Z tag
+      # pushed by hand past it would get that version proposed again, on other
+      # commits. Stop until the manifest is moved up to the newest tag.
+      - name: Check that no release was cut past the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          manifest=$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" --jq .content | base64 -d | jq -er '."."')
+          newest=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'v*' | sed 's|.*refs/tags/v||' | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n1)
+          if [ -z "$newest" ]; then
+            echo "::error::Found no vX.Y.Z tag."
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$manifest" "$newest" | sort -V | tail -n1)" != "$manifest" ]; then
+            echo "::error::v$newest was released without release-please, past the manifest ($manifest). Set .release-please-manifest.json to $newest (and last-release-sha to its commit) on main."
+            exit 1
+          fi
+          echo "Manifest $manifest, newest tag v$newest."
+
+      - name: Run release-please
+        uses: googleapis/release-please-action@v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

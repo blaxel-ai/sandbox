@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@blaxel/core": "^0.3.42"
+    "@blaxel/core": "^0.3.47"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
@@ -12,6 +12,7 @@
     "js-yaml": "4.3.2",
     "glob": "14.0.7",
     "minimatch": "11.0.10",
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "semver": "7.8.6"
   }
 }

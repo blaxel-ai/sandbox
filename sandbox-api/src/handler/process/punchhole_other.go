@@ -13,3 +13,8 @@ import (
 func punchHole(file *os.File, length int64) error {
 	return errors.ErrUnsupported
 }
+
+// firstDataOffset cannot find holes off Linux, where none are punched anyway.
+func firstDataOffset(file *os.File, size int64) (int64, bool) {
+	return 0, false
+}

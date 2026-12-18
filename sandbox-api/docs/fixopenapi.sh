@@ -55,3 +55,11 @@ yq eval '.components.schemas.ProcessExitedEvent = {
 # take optional fields positionally in that order. Keep the callback fields
 # last so they do not shift the position of existing ones such as env.
 yq eval '.components.schemas.ProcessRequest.properties |= (with_entries(select(.key | test("^callback") | not)) * with_entries(select(.key | test("^callback"))))' -i openapi.yml
+
+# The raw output read sends the bytes as application/octet-stream and every
+# error as JSON. Swagger 2 gives both media types to every status, and the
+# SDK generators pick the first one, which would parse errors as raw bytes.
+yq eval '.paths."/process/{identifier}/logs/raw".get.responses."200".content = {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}' -i openapi.yml
+for status in 400 404 416; do
+  STATUS="$status" yq eval '.paths."/process/{identifier}/logs/raw".get.responses[strenv(STATUS)].content = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}}' -i openapi.yml
+done
