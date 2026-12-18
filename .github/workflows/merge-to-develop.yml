@@ -3,11 +3,13 @@ name: Merge to develop
 # Adding the `deploy-to-dev` label to a PR merges its branch into develop and
 # runs the develop builds. Mirrors controlplane's merge-to-develop.yml.
 #
-# pull_request_target runs this file from main with write permissions: never
-# check out or run PR code here, only `git merge` it.
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on
+# public repos unless an Actions policy allows it. Same-repo PRs get the write
+# token the job asks for; fork PRs get a read-only one and the job `if` skips
+# them. Never check out or run PR code here, only `git merge` it.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [labeled]
   workflow_call:
     inputs:
@@ -40,7 +42,7 @@ jobs:
       # Triage can add labels; only someone who could push to develop themselves
       # may deploy through it.
       - name: Check sender can push
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           SENDER: ${{ github.event.sender.login }}
