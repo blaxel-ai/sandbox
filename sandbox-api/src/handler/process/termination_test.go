@@ -48,7 +48,7 @@ func TestTerminationWaitsForExit(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			wantStatus, wantExit := StatusStopped, 7
+			wantStatus, wantExit, wantReason, wantSignal := StatusStopped, 7, ExitReasonExited, ""
 			if !graceful {
 				// Timeout escalation must still work after an ignored graceful stop.
 				pm.mu.Lock()
@@ -56,7 +56,7 @@ func TestTerminationWaitsForExit(t *testing.T) {
 				proc.StartedAt = time.Now().Add(-time.Second)
 				pm.startExecutionTimeoutLocked(proc)
 				pm.mu.Unlock()
-				wantStatus, wantExit = StatusKilled, -1
+				wantStatus, wantExit, wantReason, wantSignal = StatusKilled, 137, ExitReasonTimeout, "SIGKILL"
 			}
 			var readers sync.WaitGroup
 			for range 4 {
@@ -81,7 +81,7 @@ func TestTerminationWaitsForExit(t *testing.T) {
 			}
 			readers.Wait()
 			state, _ := pm.GetProcessSnapshot(pid)
-			if state.Status != wantStatus || state.ExitCode != wantExit || state.CompletedAt == nil || state.RestartCount != 0 {
+			if state.Status != wantStatus || state.ExitCode != wantExit || state.ExitReason != wantReason || state.Signal != wantSignal || state.CompletedAt == nil || state.RestartCount != 0 {
 				t.Fatalf("wrong terminal observation: %+v", state)
 			}
 			if graceful && !strings.Contains(state.OutputTail(MaxInlinedLogBytes).Stdout, "FINAL") {

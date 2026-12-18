@@ -97,6 +97,23 @@ jobs:
         # sandbox network stack, which a bare runner does not have.
         run: go test -v . ./tests/codegen/... ./tests/drive/... ./tests/filesystem/... ./tests/identity/... ./tests/mcp/... ./tests/process/... ./tests/welcome/...
 
+      - name: Run full-disk tests
+        if: matrix.mode != 'isolation'
+        working-directory: sandbox-api/integration-tests
+        # The tests fill the process log filesystem for real. They get their own
+        # sandbox-api whose log directory is a 64 MiB tmpfs, so the instance the
+        # other tests use never sees a full disk.
+        run: |
+          sudo mkdir -p /tmp/sandbox-logs-full
+          sudo mount -t tmpfs -o size=64m,mode=0777 tmpfs /tmp/sandbox-logs-full
+          sudo -b sh -c 'SANDBOX_LOG_DIR=/tmp/sandbox-logs-full SANDBOX_STATE_FILE=/tmp/sandbox-api-full-state.json /tmp/sandbox-api -port 8081 > /tmp/sandbox-api-full.log 2>&1'
+          for _ in $(seq 30); do
+            sudo curl -sf http://localhost:8081/health > /dev/null && break
+            sleep 1
+          done
+          API_BASE_URL=http://localhost:8081 DISK_FULL_DIR=/tmp/sandbox-logs-full \
+            go test -v -count=1 -timeout 2m -run '^TestDiskFull$' ./tests/process/
+
       - name: Run isolation tests
         if: matrix.mode == 'isolation'
         working-directory: sandbox-api/integration-tests
@@ -110,4 +127,6 @@ jobs:
 
       - name: sandbox-api logs
         if: failure()
-        run: cat /tmp/sandbox-api.log
+        run: |
+          cat /tmp/sandbox-api.log
+          if [ -f /tmp/sandbox-api-full.log ]; then echo "--- full-disk instance"; cat /tmp/sandbox-api-full.log; fi
