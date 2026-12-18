@@ -94,9 +94,24 @@ func outputRange(file *os.File, offset, limit int64) (*OutputRange, error) {
 	if err != nil {
 		return nil, ErrOutputUnavailable
 	}
-	size := info.Size()
-	retained := retainedOffset(file, info)
+	r, err := planRange(info.Size(), retainedOffset(file, info), offset, limit)
+	if err != nil {
+		return r, err
+	}
+	if _, err := file.Seek(r.Offset, io.SeekStart); err != nil {
+		return nil, ErrOutputUnavailable
+	}
+	r.File = file
+	return r, nil
+}
 
+// planRange works out the range to serve from the stream's size and its first
+// retained byte. The two are read with separate system calls while the process
+// may still be writing and capLogFile releasing the head, so retained can come
+// back past the size that was read before it: it is clamped, and the range is
+// then empty at the end of the output, never of negative length.
+func planRange(size, retained, offset, limit int64) (*OutputRange, error) {
+	retained = min(retained, size)
 	r := &OutputRange{Size: size, Retained: retained}
 	if offset > size {
 		return r, fmt.Errorf("%w: the output has %d bytes", ErrOffsetPastEnd, size)
@@ -111,11 +126,7 @@ func outputRange(file *os.File, offset, limit int64) (*OutputRange, error) {
 	if limit > 0 && limit < length {
 		length = limit
 	}
-	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return nil, ErrOutputUnavailable
-	}
-
-	r.File, r.Offset, r.Length = file, start, length
+	r.Offset, r.Length = start, length
 	return r, nil
 }
 
@@ -129,11 +140,15 @@ func retainedOffset(file *os.File, info os.FileInfo) int64 {
 	if offset, ok := firstDataOffset(file, size); ok {
 		return offset
 	}
-	resident := residentBytes(info)
+	return headFromResident(size, residentBytes(info), int64(pageSize))
+}
+
+// headFromResident is the released head of a file of size bytes of which only
+// resident bytes are allocated: what capLogFile punched out, in whole pages.
+func headFromResident(size, resident, page int64) int64 {
 	if resident >= size {
 		return 0
 	}
 	head := size - resident
-	page := int64(pageSize)
 	return min((head+page-1)/page*page, size)
 }
