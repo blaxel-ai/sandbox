@@ -4,7 +4,7 @@
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": true,
-  "last-release-sha": "900ea2079299f584524f57d27fa36c00a28d845c",
+  "last-release-sha": "ef2b546ff1b4694650afb5468790b3f87e0eed74",
   "draft": true,
   "force-tag-creation": true,
   "changelog-sections": [
