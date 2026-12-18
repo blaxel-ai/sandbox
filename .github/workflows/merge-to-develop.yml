@@ -7,10 +7,21 @@ name: Merge to develop
 # public repos unless an Actions policy allows it. Same-repo PRs get the write
 # token the job asks for; fork PRs get a read-only one and the job `if` skips
 # them. Never check out or run PR code here, only `git merge` it.
+#
+# GitHub does not start pull_request workflows on a PR that conflicts with its
+# base branch, even when it would merge cleanly into develop. For those, run
+# this workflow by hand (Actions > Merge to develop > Run workflow, PR number):
+# starting it already needs write access, the same bar as the sender check.
 
 on:
   pull_request:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: PR number to merge into develop and build
+        type: number
+        required: true
   workflow_call:
     inputs:
       pr:
@@ -53,6 +64,22 @@ jobs:
             *) echo "::error::$SENDER has '$perm' access, write is required"; exit 1 ;;
           esac
 
+      # A manual run gets only the PR number: take its current head, same-repo only.
+      - name: Resolve the PR
+        id: pr
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          read -r sha branch repo < <(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json headRefOid,headRefName,headRepository,headRepositoryOwner \
+            --jq '"\(.headRefOid) \(.headRefName) \(.headRepositoryOwner.login)/\(.headRepository.name)"')
+          if [[ "$repo" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::PR #$PR comes from $repo, only same-repo branches can be merged into develop"; exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4.4.0
         with:
           ref: develop
@@ -62,8 +89,8 @@ jobs:
         id: merge
         env:
           # The labeled commit, not the branch tip: a push after labeling is not deployed.
-          HEAD_SHA: ${{ inputs.sha || github.event.pull_request.head.sha }}
-          BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ inputs.sha || steps.pr.outputs.sha || github.event.pull_request.head.sha }}
+          BRANCH: ${{ inputs.branch || steps.pr.outputs.branch || github.event.pull_request.head.ref }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -162,7 +189,7 @@ jobs:
           CI_CONCLUSION: ${{ steps.ci.outputs.conclusion }}
           CI_RUNS: ${{ steps.ci.outputs.runs }}
           PR_NUMBER: ${{ inputs.pr || github.event.pull_request.number }}
-          BRANCH: ${{ inputs.branch || github.event.pull_request.head.ref }}
+          BRANCH: ${{ inputs.branch || steps.pr.outputs.branch || github.event.pull_request.head.ref }}
         with:
           script: |
             const { owner, repo } = context.repo;
