@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@blaxel/core": "^0.3.47"
+    "@blaxel/core": "^0.3.48"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
