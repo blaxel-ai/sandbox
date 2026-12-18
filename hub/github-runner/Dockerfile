@@ -225,6 +225,42 @@ RUN set -e; \
     install_tool node "$version" "${toolchain#*:}" "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz"; \
   done
 
+# The default Node of ubuntu-latest: Node 24, npm, npx and corepack on PATH in
+# /usr/local, for run steps that call them without setup-node. A copy, not a
+# link: job-started.sh wipes /opt/toolcache on reused sandboxes.
+RUN set -e; \
+  node_dir=$(ls -d /opt/toolcache/node/24.*/x64 | head -1); \
+  cp -a "$node_dir/bin" "$node_dir/include" "$node_dir/lib" "$node_dir/share" /usr/local/
+
+# Yarn Classic, which ubuntu-latest also has on PATH: workflows call `yarn`
+# without installing it first.
+ARG YARN_VERSION=1.22.22
+ARG YARN_SHA256=88268464199d1611fcf73ce9c0a6c4d44c7d5363682720d8506f6508addf36a0
+
+RUN set -e; \
+  curl -fsSL --retry 3 --retry-delay 5 -o /tmp/yarn.tgz \
+    "https://github.com/yarnpkg/yarn/releases/download/v${YARN_VERSION}/yarn-v${YARN_VERSION}.tar.gz"; \
+  echo "${YARN_SHA256}  /tmp/yarn.tgz" | sha256sum -c -; \
+  mkdir -p /opt/yarn; \
+  tar xzf /tmp/yarn.tgz -C /opt/yarn --strip-components=1; \
+  rm /tmp/yarn.tgz; \
+  ln -sf /opt/yarn/bin/yarn /usr/local/bin/yarn; \
+  ln -sf /opt/yarn/bin/yarnpkg /usr/local/bin/yarnpkg
+
+# Smoke test: every tool our workflows call on Blaxel runners answers --version.
+RUN set -e; \
+  node --version | grep -q '^v24\.'; \
+  npm --version; npx --version; corepack --version; \
+  test "$(yarn --version)" = "${YARN_VERSION}"; \
+  jq --version; yq --version; zip -v >/dev/null; git --version; git lfs version; \
+  docker --version; docker buildx version; docker compose version; \
+  gh --version; aws --version; az version >/dev/null; gcloud --version >/dev/null; \
+  kubectl version --client; helm version; kind version; \
+  python3 --version; pip3 --version; pipx --version; \
+  make --version >/dev/null; gcc --version >/dev/null; cmake --version; ninja --version; \
+  shellcheck --version >/dev/null; sqlite3 --version; \
+  podman --version; buildah --version; skopeo --version
+
 COPY --from=sandbox-api /sandbox-api /usr/local/bin/sandbox-api
 
 COPY hub/github-runner/entrypoint.sh /entrypoint.sh
