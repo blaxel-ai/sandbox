@@ -39,6 +39,14 @@ These rules apply to every agent and every human working in a blaxel-ai reposito
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how the repo is organized and built.
 
+## Integration tests by default
+
+- Every change to what `sandbox-api` does over HTTP ships an integration test, not only unit tests. That covers a new or changed endpoint, header, status code or error, and a change to process, filesystem, drive, codegen or MCP behavior. Put it in `sandbox-api/integration-tests/tests/<area>/`.
+- The test drives the real binary through its HTTP API and real files, with no stub of the code under test. Cover the success path, at least one error status, and the case the change exists for (for example, more output than the old limit allowed).
+- CI must run it. The `integration` job in `.github/workflows/test.yaml` lists the packages it runs. A test in a new package needs a new entry there. A test that a bare runner cannot run (`tests/network`) says so in its PR.
+- Run it before pushing, the way CI does: build the binary, start it with `SANDBOX_LOG_DIR` set to a writable folder, then `API_BASE_URL=http://localhost:8080 go test ./tests/<area>/` from `sandbox-api/integration-tests`. Most tests need Linux. On a Mac, run them in a `golang` container.
+- If a change truly cannot be tested this way, say why in the PR description instead of skipping the test without a word.
+
 ## Deploying to dev
 
 - Add the `deploy-to-dev` label to the PR. A workflow merges the branch into `develop`, runs the develop builds, and comments the result on the PR.
