@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 
-	"github.com/blaxel-ai/sandbox-api/src/handler/constants"
 	"github.com/blaxel-ai/sandbox-api/src/handler/process"
 	"github.com/blaxel-ai/sandbox-api/src/lib"
 	"github.com/blaxel-ai/sandbox-api/src/lib/audit"
@@ -66,10 +65,12 @@ type ProcessRequest struct {
 	MaxRestarts       int               `json:"maxRestarts" example:"3"`   // Maximum number of restarts on failure. Set to a negative value (e.g. -1) for unlimited restarts.
 	KeepAlive         bool              `json:"keepAlive" example:"false"` // Disable scale-to-zero while process runs. Default timeout is 600s (10 minutes). Set timeout to 0 for infinite.
 	Stdin             bool              `json:"stdin" example:"false"`     // Open a writable stdin pipe, fed via POST /process/{identifier}/stdin and closed via DELETE. The pipe does not survive a sandbox-api restart: the process then sees EOF.
-	// URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret.
+	// URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret. Delivered at least once: after a sandbox-api restart it can be sent again.
 	CallbackURL string `json:"callbackUrl,omitempty" example:"https://example.com/hooks/process"`
 	// Key the webhook is signed with (HMAC-SHA256, X-Blaxel-Signature header). At least 32 characters; required with callbackUrl. Never returned by the API.
 	CallbackSecret string `json:"callbackSecret,omitempty" example:"a-random-secret-of-at-least-32-chars"`
+	// Makes a retried request safe: a request with a key already used returns the process the first one started (200), waiting for it as the request asks, instead of running the command again. Same as the Idempotency-Key header, which wins when both are set and must then be equal. Up to 255 printable ASCII characters; kept as long as the process record, across sandbox-api restarts. Reusing a key with a different command, workingDir or name returns 409.
+	IdempotencyKey string `json:"idempotencyKey,omitempty" example:"3f1c9a52-7d1e-4c55-9b0e-2d8c8f6a1e40"`
 } // @name ProcessRequest
 
 // ProcessResponse is the response body for a process
@@ -109,10 +110,16 @@ func (h *ProcessHandler) ExecuteProcess(command string, workingDir string, name 
 
 // ExecuteProcessWithCallback is ExecuteProcess with a per-process exit webhook URL.
 func (h *ProcessHandler) ExecuteProcessWithCallback(cb process.ExitCallback, command string, workingDir string, name string, env map[string]string, waitForCompletion bool, timeout int, waitForPorts []int, restartOnFailure bool, maxRestarts int, keepAlive bool, stdin bool, waitTimeout ...int) (ProcessResponse, error) {
+	return h.ExecuteProcessWithOptions(process.StartOptions{Callback: cb}, command, workingDir, name, env, waitForCompletion, timeout, waitForPorts, restartOnFailure, maxRestarts, keepAlive, stdin, waitTimeout...)
+}
+
+// ExecuteProcessWithOptions is ExecuteProcess with an exit webhook, an
+// idempotency key and an atomic name check.
+func (h *ProcessHandler) ExecuteProcessWithOptions(opts process.StartOptions, command string, workingDir string, name string, env map[string]string, waitForCompletion bool, timeout int, waitForPorts []int, restartOnFailure bool, maxRestarts int, keepAlive bool, stdin bool, waitTimeout ...int) (ProcessResponse, error) {
 	if keepAlive && blaxel.KeepAliveDisabled() {
 		return ProcessResponse{}, ErrKeepAliveDisabled
 	}
-	processInfo, err := h.processManager.ExecuteProcessWithCallback(cb, command, workingDir, name, env, waitForCompletion, timeout, waitForPorts, restartOnFailure, maxRestarts, keepAlive, stdin, waitTimeout...)
+	processInfo, err := h.processManager.ExecuteProcessWithOptions(opts, command, workingDir, name, env, waitForCompletion, timeout, waitForPorts, restartOnFailure, maxRestarts, keepAlive, stdin, waitTimeout...)
 
 	// If processInfo is nil (process failed to start), return empty response with error
 	if processInfo == nil {
@@ -229,15 +236,22 @@ func (h *ProcessHandler) HandleListProcesses(c *gin.Context) {
 // @Description
 // @Description Streaming: with `Accept: application/x-ndjson` (or `Accept: text/event-stream`, kept for compatibility) the response is NDJSON (`Content-Type: application/x-ndjson`), not SSE: one JSON object per line, `{"type": "...", "data": "..."}`.
 // @Description `type` is `stdout` or `stderr` (`data` is a raw output chunk, sent as soon as the process writes it, newlines included; if the process finished before any chunk was streamed, its output is sent instead as one event per line, without the newline), `keepalive` (every 5 seconds, no data), `error` (`data` is the message, ends the stream) or `result` (last event, `data` is the ProcessResponse as a JSON string).
+// @Description
+// @Description Idempotency: send an `Idempotency-Key` header (or the `idempotencyKey` field) to make a retry safe, for example after a gateway error that does not say whether the request reached the sandbox. A request whose key was already used returns the process the first request started, with 200 and the header `Idempotent-Replayed: true` (JSON responses only), and runs nothing. Reusing a key with a different command, workingDir or name returns 409, as does a key whose first request was cut short by a sandbox-api restart while starting its process, or whose process has left the process table because the OS gave its PID to a newer one. If the key cannot be saved, nothing is started and the response is 503.
+// @Description
+// @Description A name is checked atomically with the start: of two requests with the same name, only one starts while the other gets 400. The process table is saved on every start and exit, so processes stay listed across a sandbox-api restart.
 // @Tags process
 // @Accept json
 // @Produce json
 // @Produce application/x-ndjson
 // @Param request body ProcessRequest true "Process execution request"
+// @Param Idempotency-Key header string false "Idempotency key, up to 255 printable ASCII characters. See the idempotencyKey field."
 // @Success 200 {object} ProcessResponse "Process information"
 // @Failure 400 {object} ErrorResponse "Invalid request"
+// @Failure 409 {object} ErrorResponse "Idempotency key already used with a different request, or its first request was interrupted by a sandbox-api restart"
 // @Failure 422 {object} ErrorResponse "Unprocessable entity"
 // @Failure 500 {object} ErrorResponse "Internal server error"
+// @Failure 503 {object} ErrorResponse "The idempotency key could not be saved; nothing was started"
 // @Router /process [post]
 func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	if wantsProcessStream(c.GetHeader("Accept")) {
@@ -270,13 +284,12 @@ func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 		req.WorkingDir = formattedWorkingDir
 	}
 
-	// If a name is provided, check if a process with that name already exists
-	if req.Name != "" {
-		alreadyExists, err := h.GetProcess(req.Name)
-		if err == nil && alreadyExists.Status == string(constants.ProcessStatusRunning) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("process with name '%s' already exists and is running", req.Name)})
-			return
-		}
+	// The name check and the idempotency key are resolved atomically with
+	// the spawn, so two requests racing for a name cannot both start.
+	opts, err := startOptions(c, &req)
+	if err != nil {
+		h.SendError(c, http.StatusBadRequest, err)
+		return
 	}
 
 	audit.LogEvent(c, "process_exec", logrus.Fields{
@@ -296,13 +309,68 @@ func (h *ProcessHandler) HandleExecuteCommand(c *gin.Context) {
 	}
 
 	// Execute the process
-	processInfo, err := h.ExecuteProcessWithCallback(process.ExitCallback{URL: req.CallbackURL, Secret: req.CallbackSecret}, req.Command, req.WorkingDir, req.Name, req.Env, req.WaitForCompletion, timeout, req.WaitForPorts, req.RestartOnFailure, req.MaxRestarts, req.KeepAlive, req.Stdin)
+	replayed := false
+	opts.Replayed = &replayed
+	processInfo, err := h.ExecuteProcessWithOptions(opts, req.Command, req.WorkingDir, req.Name, req.Env, req.WaitForCompletion, timeout, req.WaitForPorts, req.RestartOnFailure, req.MaxRestarts, req.KeepAlive, req.Stdin)
 	if err != nil {
-		h.SendError(c, http.StatusUnprocessableEntity, err)
+		status, err := startError(err)
+		h.SendError(c, status, err)
 		return
+	}
+	if replayed {
+		c.Header(IdempotentReplayedHeader, "true")
 	}
 
 	h.SendJSON(c, http.StatusOK, processInfo)
+}
+
+// IdempotencyKeyHeader carries a POST /process idempotency key.
+const IdempotencyKeyHeader = "Idempotency-Key"
+
+// IdempotentReplayedHeader is set on a response that returns the process an
+// earlier request with the same idempotency key started.
+const IdempotentReplayedHeader = "Idempotent-Replayed"
+
+// startOptions builds the start options of a process request: its webhook,
+// its idempotency key (header or body), and the atomic name check.
+func startOptions(c *gin.Context, req *ProcessRequest) (process.StartOptions, error) {
+	key := req.IdempotencyKey
+	if header := c.GetHeader(IdempotencyKeyHeader); header != "" {
+		if key != "" && key != header {
+			return process.StartOptions{}, fmt.Errorf("the %s header and the idempotencyKey field differ", IdempotencyKeyHeader)
+		}
+		key = header
+	}
+	if err := process.ValidateIdempotencyKey(key); err != nil {
+		return process.StartOptions{}, err
+	}
+	return process.StartOptions{
+		Callback:       process.ExitCallback{URL: req.CallbackURL, Secret: req.CallbackSecret},
+		IdempotencyKey: key,
+		UniqueName:     req.Name != "",
+	}, nil
+}
+
+// startError is the status and error of a refused or failed start. A refusal
+// is reported without the "failed to start process" wrapping: nothing was
+// attempted, and the name conflict keeps the message it always had.
+func startError(err error) (int, error) {
+	var nameInUse *process.NameInUseError
+	switch {
+	case errors.As(err, &nameInUse):
+		return http.StatusBadRequest, nameInUse
+	case errors.Is(err, process.ErrIdempotencyKeyMismatch):
+		return http.StatusConflict, process.ErrIdempotencyKeyMismatch
+	case errors.Is(err, process.ErrIdempotencyKeyInterrupted):
+		return http.StatusConflict, process.ErrIdempotencyKeyInterrupted
+	case errors.Is(err, process.ErrIdempotencyKeyEvicted):
+		return http.StatusConflict, process.ErrIdempotencyKeyEvicted
+	case errors.Is(err, process.ErrIdempotencyNotDurable):
+		// Nothing started: the same request can be retried.
+		return http.StatusServiceUnavailable, err
+	default:
+		return http.StatusUnprocessableEntity, err
+	}
 }
 
 // wantsProcessStream reports whether the client asked for the NDJSON event
@@ -361,13 +429,18 @@ func (h *ProcessHandler) handleExecuteCommandStream(c *gin.Context) {
 		req.WorkingDir = formattedWorkingDir
 	}
 
-	// If a name is provided, check if a process with that name already exists
-	if req.Name != "" {
-		alreadyExists, err := h.GetProcess(req.Name)
-		if err == nil && alreadyExists.Status == string(constants.ProcessStatusRunning) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("process with name '%s' already exists and is running", req.Name)})
-			return
-		}
+	opts, err := startOptions(c, &req)
+	if err != nil {
+		h.SendError(c, http.StatusBadRequest, err)
+		return
+	}
+	// The response is committed as a 200 before the start, so a refusal is
+	// checked first to get its status code. The start checks again atomically;
+	// a request losing that race gets an error event instead.
+	if err := h.processManager.CheckStart(opts, req.Command, req.WorkingDir, req.Name); err != nil {
+		status, err := startError(err)
+		h.SendError(c, status, err)
+		return
 	}
 
 	audit.LogEvent(c, "process_exec_stream", logrus.Fields{
@@ -397,7 +470,7 @@ func (h *ProcessHandler) handleExecuteCommandStream(c *gin.Context) {
 	jw := &JSONStreamWriter{gin: c}
 
 	// Execute the process without waiting for completion (we'll handle waiting ourselves)
-	processInfo, err := h.ExecuteProcessWithCallback(process.ExitCallback{URL: req.CallbackURL, Secret: req.CallbackSecret}, req.Command, req.WorkingDir, req.Name, req.Env, false, timeout, req.WaitForPorts, req.RestartOnFailure, req.MaxRestarts, req.KeepAlive, req.Stdin)
+	processInfo, err := h.ExecuteProcessWithOptions(opts, req.Command, req.WorkingDir, req.Name, req.Env, false, timeout, req.WaitForPorts, req.RestartOnFailure, req.MaxRestarts, req.KeepAlive, req.Stdin)
 	if err != nil {
 		jw.WriteEvent("error", err.Error())
 		return
