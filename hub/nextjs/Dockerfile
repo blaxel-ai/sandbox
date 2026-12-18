@@ -17,7 +17,7 @@ COPY --from=sandbox-api /sandbox-api /usr/local/bin/sandbox-api
 # Start with a fresh Next.js project
 RUN mkdir -p /blaxel/app
 
-RUN npx create-next-app@latest /blaxel/app --use-npm --typescript --eslint --tailwind --src-dir --app --import-alias "@/*" --no-git --yes --no-turbopack
+RUN npx create-next-app@latest /blaxel/app --use-npm --typescript --eslint --tailwind --src-dir --app --import-alias "@/*" --no-git --yes
 
 COPY /hub/nextjs/next.config.ts /blaxel/app/next.config.ts
 
