@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.95](https://github.com/blaxel-ai/sandbox/compare/v0.2.94...v0.2.95) (2026-12-18)
+
+
+### Bug Fixes
+
+* **hub:** resolve *.localhost to loopback in the github-runner image ([#464](https://github.com/blaxel-ai/sandbox/issues/464)) ([e8cd333](https://github.com/blaxel-ai/sandbox/commit/e8cd333735b3edeb9290d621c214eb1aff9ebe5a))
+
 ## [0.2.94](https://github.com/blaxel-ai/sandbox/compare/v0.2.93...v0.2.94) (2026-12-18)
 
 
