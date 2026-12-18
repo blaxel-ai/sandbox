@@ -204,6 +204,11 @@ RUN set -e; \
 ARG GO_TOOLCHAINS="1.27.4:7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 1.27.3:65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40 1.26.11:9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec 1.26.0:aac1b08a0fb0c4e0a7c1555beb7b59180b05dfc5a3d62e40e9de90cd42f88235"
 ARG NODE_TOOLCHAINS="24.22.3:4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb 22.23.5:cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8"
 
+# Ends by putting ubuntu-latest's default Node (Node 24, npm, npx, corepack) on
+# PATH in /usr/local, for run steps that call them without setup-node. Hard
+# links made in this same layer cost no space (the Blaxel image import needs
+# about twice the image size in scratch, so every MB counts) and outlive
+# job-started.sh, which wipes /opt/toolcache on reused sandboxes.
 RUN set -e; \
   install_tool() { \
     tool=$1 version=$2 sum=$3 url=$4; \
@@ -221,7 +226,39 @@ RUN set -e; \
   for toolchain in $NODE_TOOLCHAINS; do \
     version=${toolchain%%:*}; \
     install_tool node "$version" "${toolchain#*:}" "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz"; \
-  done
+  done; \
+  node_dir=$(ls -d /opt/toolcache/node/24.*/x64 | head -1); \
+  cp -al "$node_dir/bin" "$node_dir/include" "$node_dir/lib" "$node_dir/share" /usr/local/
+
+# Yarn Classic, which ubuntu-latest also has on PATH: workflows call `yarn`
+# without installing it first.
+ARG YARN_VERSION=1.22.22
+ARG YARN_SHA256=88268464199d1611fcf73ce9c0a6c4d44c7d5363682720d8506f6508addf36a0
+
+RUN set -e; \
+  curl -fsSL --retry 3 --retry-delay 5 -o /tmp/yarn.tgz \
+    "https://github.com/yarnpkg/yarn/releases/download/v${YARN_VERSION}/yarn-v${YARN_VERSION}.tar.gz"; \
+  echo "${YARN_SHA256}  /tmp/yarn.tgz" | sha256sum -c -; \
+  mkdir -p /opt/yarn; \
+  tar xzf /tmp/yarn.tgz -C /opt/yarn --strip-components=1; \
+  rm /tmp/yarn.tgz; \
+  ln -sf /opt/yarn/bin/yarn /usr/local/bin/yarn; \
+  ln -sf /opt/yarn/bin/yarnpkg /usr/local/bin/yarnpkg
+
+# Smoke test: every tool our workflows call on Blaxel runners answers --version.
+RUN set -e; \
+  node --version | grep -q '^v24\.'; \
+  npm --version; npx --version; corepack --version; \
+  test "$(yarn --version)" = "${YARN_VERSION}"; \
+  jq --version; yq --version; zip -v >/dev/null; git --version; git lfs version; \
+  docker --version; docker buildx version; docker compose version; \
+  gh --version; aws --version; az version >/dev/null; gcloud --version >/dev/null; \
+  kubectl version --client; helm version; kind version; \
+  python3 --version; pip3 --version; pipx --version; \
+  make --version >/dev/null; gcc --version >/dev/null; cmake --version; ninja --version; \
+  shellcheck --version >/dev/null; sqlite3 --version; \
+  podman --version; buildah --version; skopeo --version; \
+  rm -rf /root/.azure /root/.config/gcloud /root/.npm /root/.cache
 
 COPY --from=sandbox-api /sandbox-api /usr/local/bin/sandbox-api
 
