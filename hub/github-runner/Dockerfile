@@ -14,7 +14,9 @@ ENV DOCKER_INSECURE_NO_IPTABLES_RAW=1
 # Language toolchains beyond the default ones are left to the setup-* actions.
 # The hosted image is a full Ubuntu install, so it also has system tools that
 # the ubuntu:24.04 base lacks and its package list does not name (lsof, ps,
-# fuser, less, bc, strace): those are listed here too.
+# fuser, less, bc, strace): those are listed here too. Its resolver also answers
+# localhost and every *.localhost name with loopback (RFC 6761); myhostname
+# in nsswitch does the same here, which tests of loopback guards rely on.
 RUN apt-get update -qq \
   && apt-get install -y -qq --no-install-recommends \
     acl \
@@ -52,6 +54,7 @@ RUN apt-get update -qq \
     jq \
     less \
     libicu-dev \
+    libnss-myhostname \
     libnss3-tools \
     libsqlite3-dev \
     libssl-dev \
@@ -105,7 +108,9 @@ RUN apt-get update -qq \
     zstd \
     zsync \
   && rm -rf /var/lib/apt/lists/* \
-  && command -v 7z aria2c bc cmake dig docker-credential-ecr-login fuser git-ftp less lsof mediainfo nc ninja podman ps rsync shellcheck sqlite3 strace wget yamllint >/dev/null
+  && command -v 7z aria2c bc cmake dig docker-credential-ecr-login fuser git-ftp less lsof mediainfo nc ninja podman ps rsync shellcheck sqlite3 strace wget yamllint >/dev/null \
+  && (grep -Eq "^hosts:.*\bmyhostname\b" /etc/nsswitch.conf || sed -i -E "s/^(hosts:[[:space:]]+files)/\1 myhostname/" /etc/nsswitch.conf) \
+  && getent hosts api.localhost | grep -Eq "^(127\.0\.0\.1|::1)[[:space:]]"
 
 RUN update-alternatives --set iptables /usr/sbin/iptables-legacy \
   && update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy
