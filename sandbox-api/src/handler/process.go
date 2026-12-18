@@ -506,6 +506,103 @@ func (h *ProcessHandler) HandleGetProcessLogs(c *gin.Context) {
 	h.SendJSON(c, http.StatusOK, logs)
 }
 
+// Response headers of GET /process/{identifier}/logs/raw.
+const (
+	headerLogOffset    = "X-Log-Offset"
+	headerLogSize      = "X-Log-Size"
+	headerLogRetained  = "X-Log-Retained-Offset"
+	headerLogTruncated = "X-Log-Truncated"
+	headerProcStatus   = "X-Process-Status"
+)
+
+// HandleGetProcessLogsRaw handles GET requests to /process/{identifier}/logs/raw
+// @Summary Read a range of process output
+// @Description Returns the raw bytes of one output stream of a process, read from its log file, with no size cap other than what the sandbox retains. GET /process/{identifier} and /wait inline only the last 64 KB of each stream and GET /process/{identifier}/logs the last 4 MB; this endpoint returns everything retained, or the range asked for.
+// @Description Offsets are absolute: offset N is the Nth byte the stream ever produced. Read a long output in pieces, or follow a running process, by asking for the next range at X-Log-Offset plus the length of the body. Once X-Process-Status is no longer `running` and the offset reaches X-Log-Size, the output is complete.
+// @Description The sandbox keeps the last 32 MB of each stream at most, and less when many processes share the guest's memory: output before X-Log-Retained-Offset is gone. A request for an offset before it starts at X-Log-Retained-Offset instead and sets X-Log-Truncated.
+// @Description A process started with restartOnFailure has a supervisor notice line written to stdout before each automatic restart, as in GET /process/{identifier}/logs, and the raw stdout carries it at the same offsets. The NDJSON stream reports the same notice as a `restart` record, apart from the output.
+// @Tags process
+// @Produce octet-stream,json
+// @Param identifier path string true "Process identifier (PID or name)"
+// @Param stream query string false "Output stream: stdout (default) or stderr" Enums(stdout, stderr)
+// @Param offset query integer false "Absolute offset of the first byte to return. Defaults to the first retained byte."
+// @Param limit query integer false "Most bytes to return. Absent or 0: everything up to the current end of the output."
+// @Success 200 {string} string "Raw output bytes. Headers: X-Log-Offset (offset of the first byte returned), X-Log-Size (bytes the stream has produced), X-Log-Retained-Offset (first byte still held), X-Log-Truncated (true when the requested offset was no longer held), X-Process-Status (status when the range was read)"
+// @Failure 400 {object} ErrorResponse "Invalid stream, offset or limit"
+// @Failure 404 {object} ErrorResponse "Process or its output not found"
+// @Failure 416 {object} ErrorResponse "Offset past the end of the output; X-Log-Size holds its size"
+// @Router /process/{identifier}/logs/raw [get]
+func (h *ProcessHandler) HandleGetProcessLogsRaw(c *gin.Context) {
+	identifier, err := h.GetPathParam(c, "identifier")
+	if err != nil {
+		h.SendError(c, http.StatusBadRequest, err)
+		return
+	}
+
+	stream := c.DefaultQuery("stream", "stdout")
+	offset, err := nonNegativeQuery(c, "offset", -1)
+	if err != nil {
+		h.SendError(c, http.StatusBadRequest, err)
+		return
+	}
+	limit, err := nonNegativeQuery(c, "limit", 0)
+	if err != nil {
+		h.SendError(c, http.StatusBadRequest, err)
+		return
+	}
+
+	audit.LogEvent(c, "process_logs_access", logrus.Fields{})
+
+	// Browser clients only see the range headers if they are exposed.
+	c.Header("Access-Control-Expose-Headers", strings.Join([]string{
+		headerLogOffset, headerLogSize, headerLogRetained, headerLogTruncated, headerProcStatus,
+	}, ", "))
+
+	r, err := h.processManager.OpenOutputRange(identifier, stream, offset, limit)
+	switch {
+	case errors.Is(err, process.ErrUnknownOutputStream):
+		h.SendError(c, http.StatusBadRequest, err)
+		return
+	case errors.Is(err, process.ErrOffsetPastEnd):
+		c.Header(headerLogSize, strconv.FormatInt(r.Size, 10))
+		c.Header(headerLogRetained, strconv.FormatInt(r.Retained, 10))
+		h.SendError(c, http.StatusRequestedRangeNotSatisfiable, err)
+		return
+	case err != nil:
+		h.SendError(c, http.StatusNotFound, err)
+		return
+	}
+	defer r.File.Close()
+
+	c.Header(headerLogOffset, strconv.FormatInt(r.Offset, 10))
+	c.Header(headerLogSize, strconv.FormatInt(r.Size, 10))
+	c.Header(headerLogRetained, strconv.FormatInt(r.Retained, 10))
+	c.Header(headerLogTruncated, strconv.FormatBool(r.Truncated))
+	c.Header(headerProcStatus, string(r.Status))
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Length", strconv.FormatInt(r.Length, 10))
+	c.Status(http.StatusOK)
+
+	// Straight from the file to the socket: the range is never held in memory.
+	if _, err := io.CopyN(c.Writer, r.File, r.Length); err != nil && c.Request.Context().Err() == nil {
+		logrus.WithError(err).Debug("Failed to send a process output range")
+	}
+}
+
+// nonNegativeQuery parses an optional non-negative integer query parameter.
+func nonNegativeQuery(c *gin.Context, name string, fallback int64) (int64, error) {
+	raw := c.Query(name)
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a non-negative integer", name)
+	}
+	return n, nil
+}
+
 // HandleGetProcessLogsStream handles GET requests to /process/{identifier}/logs/stream
 // @Summary Stream process logs in real time
 // @Description Streams the stdout and stderr output of a process in real time: the output so far, then live output as the process writes it. Closes when the process exits or the client disconnects.

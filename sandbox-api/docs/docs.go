@@ -1971,6 +1971,76 @@ const docTemplate = `{
                 }
             }
         },
+        "/process/{identifier}/logs/raw": {
+            "get": {
+                "description": "Returns the raw bytes of one output stream of a process, read from its log file, with no size cap other than what the sandbox retains. GET /process/{identifier} and /wait inline only the last 64 KB of each stream and GET /process/{identifier}/logs the last 4 MB; this endpoint returns everything retained, or the range asked for.\nOffsets are absolute: offset N is the Nth byte the stream ever produced. Read a long output in pieces, or follow a running process, by asking for the next range at X-Log-Offset plus the length of the body. Once X-Process-Status is no longer ` + "`" + `running` + "`" + ` and the offset reaches X-Log-Size, the output is complete.\nThe sandbox keeps the last 32 MB of each stream at most, and less when many processes share the guest's memory: output before X-Log-Retained-Offset is gone. A request for an offset before it starts at X-Log-Retained-Offset instead and sets X-Log-Truncated.\nA process started with restartOnFailure has a supervisor notice line written to stdout before each automatic restart, as in GET /process/{identifier}/logs, and the raw stdout carries it at the same offsets. The NDJSON stream reports the same notice as a ` + "`" + `restart` + "`" + ` record, apart from the output.",
+                "produces": [
+                    "application/octet-stream",
+                    "application/json"
+                ],
+                "tags": [
+                    "process"
+                ],
+                "summary": "Read a range of process output",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Process identifier (PID or name)",
+                        "name": "identifier",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "stdout",
+                            "stderr"
+                        ],
+                        "type": "string",
+                        "description": "Output stream: stdout (default) or stderr",
+                        "name": "stream",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Absolute offset of the first byte to return. Defaults to the first retained byte.",
+                        "name": "offset",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Most bytes to return. Absent or 0: everything up to the current end of the output.",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Raw output bytes. Headers: X-Log-Offset (offset of the first byte returned), X-Log-Size (bytes the stream has produced), X-Log-Retained-Offset (first byte still held), X-Log-Truncated (true when the requested offset was no longer held), X-Process-Status (status when the range was read)",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid stream, offset or limit",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Process or its output not found",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    },
+                    "416": {
+                        "description": "Offset past the end of the output; X-Log-Size holds its size",
+                        "schema": {
+                            "$ref": "#/definitions/ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/process/{identifier}/logs/stream": {
             "get": {
                 "description": "Streams the stdout and stderr output of a process in real time: the output so far, then live output as the process writes it. Closes when the process exits or the client disconnects.\nBy default, output is plain text with ` + "`" + `stdout:` + "`" + ` or ` + "`" + `stderr:` + "`" + ` prefixes at the start of each source stream's lines. Partial lines (e.g. prompts) are sent without waiting for a newline; their continuations have no new prefix. The other stream is not held back while a line is incomplete, and chronological order across stdout and stderr is not guaranteed.\nThis format does not provide unambiguous framing: output from the other stream, or a ` + "`" + `[keepalive]` + "`" + ` marker sent every 30 seconds, can appear inside an unfinished line. A later continuation can therefore lack a prefix identifying its source. Do not rely on this text stream to reconstruct stdout and stderr separately; request NDJSON for source-preserving streaming, or use GET /process/{identifier}/logs for separate output snapshots.\nWith ` + "`" + `Accept: application/x-ndjson` + "`" + `, each line is a JSON object with ` + "`" + `type` + "`" + ` (` + "`" + `stdout` + "`" + `, ` + "`" + `stderr` + "`" + `, ` + "`" + `keepalive` + "`" + `, ` + "`" + `restart` + "`" + `, ` + "`" + `truncated` + "`" + `, or ` + "`" + `error` + "`" + `) and optional ` + "`" + `data` + "`" + `. Output records retain source identity and original bytes, including partial lines and newlines, for both retained history and live output. For ` + "`" + `encoding: \"base64\"` + "`" + `, decode ` + "`" + `data` + "`" + ` before concatenating bytes per source; this occurs for binary data or a UTF-8 character split across chunks. Chunk boundaries are arbitrary and ordering is collection order, not a strict chronology across streams.\n` + "`" + `keepalive` + "`" + ` has no output data. A quiet active stream sends an initial keepalive after attachment so clients can receive the response before sending stdin; subsequent keepalives are sent every 30 seconds. ` + "`" + `restart` + "`" + ` carries a supervisor restart notice, not process output. ` + "`" + `truncated` + "`" + ` reports a retention or slow-reader gap and must not be appended to stdout/stderr. ` + "`" + `error` + "`" + ` reports a streaming failure. The connection ends after the final process exit, including automatic restarts; there is no ` + "`" + `result` + "`" + ` record. Older processes without structured history return HTTP 409 for NDJSON; their text stream remains available.",
