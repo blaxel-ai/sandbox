@@ -6,3 +6,5 @@ memory = 4096
 
 [build]
 slim = false
+# Scratch disk for the Blaxel import (MiB): it needs about twice the unpacked image (~7 GB).
+volumeMb = 32768
