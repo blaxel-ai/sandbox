@@ -5,7 +5,9 @@ FROM node:24-alpine3.23
 
 RUN apk update && apk add --no-cache \
   bash \
+  coreutils \
   git \
+  openssl \
   && rm -rf /var/cache/apk/*
 
 WORKDIR /blaxel
