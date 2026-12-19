@@ -48,7 +48,7 @@ func Install(port int) error {
 		// uplink are still in the kernel: reuse their uplink, or keep them as
 		// they are rather than fail.
 		if listErr == nil && installed {
-			if uplink = installedUplink(conn); uplink == "" {
+			if uplink = installedUplink(conn, port); uplink == "" {
 				logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
 				remember(port)
 				return nil
@@ -145,26 +145,34 @@ func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Ch
 }
 
 // installedUplink returns the uplink the input rules already installed let
-// through, or "" when there is none to read.
-func installedUplink(conn *nftables.Conn) string {
+// through, preferring port's own rule, or "" when there is none to read.
+func installedUplink(conn *nftables.Conn, port int) string {
 	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
 	rules, err := conn.GetRules(table, &nftables.Chain{Name: "input", Table: table})
 	if err != nil {
 		return ""
 	}
 	lo := string(ifname(loopback))
+	found := ""
 	for _, rule := range rules {
 		for _, e := range rule.Exprs {
 			cmp, ok := e.(*expr.Cmp)
 			if !ok || cmp.Op != expr.CmpOpNeq || len(cmp.Data) != unix.IFNAMSIZ || string(cmp.Data) == lo {
 				continue
 			}
-			if name := strings.TrimRight(string(cmp.Data), "\x00"); name != "" {
+			name := strings.TrimRight(string(cmp.Data), "\x00")
+			if name == "" {
+				continue
+			}
+			if p, ok := rulePort(rule); ok && p == port {
 				return name
+			}
+			if found == "" {
+				found = name
 			}
 		}
 	}
-	return ""
+	return found
 }
 
 // rulePort returns the TCP destination port a rule built by tcpDport matches.

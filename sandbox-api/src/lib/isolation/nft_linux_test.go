@@ -174,8 +174,19 @@ func TestInstallKeepsOtherPorts(t *testing.T) {
 		t.Fatalf("Install(%d) without a default route: %v", validation, err)
 	}
 	requireRulesFor(t, conn, live, validation)
-	if got := installedUplink(conn); got != "uplink0" {
-		t.Fatalf("installedUplink() = %q, want uplink0", got)
+	if got := installedUplink(conn, validation); got != "uplink0" {
+		t.Fatalf("installedUplink(%d) = %q, want uplink0", validation, got)
+	}
+
+	// A rule left by an earlier validation with another uplink does not
+	// change the uplink the live port is reinstalled with.
+	input := &nftables.Chain{Name: "input", Table: table}
+	conn.InsertRule(&nftables.Rule{Table: table, Chain: input, Exprs: foreignInterfaceRule(validation, "stale0")})
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("InsertRule: %v", err)
+	}
+	if got := installedUplink(conn, live); got != "uplink0" {
+		t.Fatalf("installedUplink(%d) = %q, want uplink0", live, got)
 	}
 }
 
