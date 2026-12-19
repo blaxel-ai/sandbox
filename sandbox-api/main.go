@@ -103,7 +103,8 @@ func main() {
 	}
 
 	// Before anything of the workload runs, so no process of it ever sees the
-	// API reachable. Failing to install the rules is fatal: the option was
+	// API reachable. Install only replaces the rules of this port, so the
+	// validation instance isolates its own port and keeps the live one's. Failing to install the rules is fatal: the option was
 	// asked for, and a sandbox silently left open is worse than one that does
 	// not start.
 	if isolation.Enabled() {
@@ -113,6 +114,9 @@ func main() {
 		if identity.Get() == nil {
 			logrus.Warnf("%s is on but the image has no non-root USER: the workload runs as root and can bypass the isolation", isolation.EnvEnabled)
 		}
+	} else if portValue == process.ValidationPort {
+		// The rules belong to the live instance: its upgrade's validation
+		// instance must not remove them.
 	} else if err := isolation.Remove(); err != nil {
 		logrus.WithError(err).Debug("Could not check for sandbox API isolation rules to remove")
 	}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/blaxel-ai/sandbox-api/src/handler/constants"
 	"github.com/blaxel-ai/sandbox-api/src/lib/blaxel"
+	"github.com/blaxel-ai/sandbox-api/src/lib/isolation"
 	"github.com/blaxel-ai/sandbox-api/src/lib/lifecycle"
 	"github.com/sirupsen/logrus"
 )
@@ -921,7 +922,7 @@ func TriggerUpgrade(version, baseURL string) {
 	status.Step = "validate"
 	setUpgradeStatus(status)
 
-	if err := validateNewBinary(newBinaryPath); err != nil {
+	if err := validateAndRestoreIsolation(newBinaryPath); err != nil {
 		errMsg := fmt.Sprintf("Binary validation failed: %v", err)
 		logger.WithError(err).WithFields(logrus.Fields{
 			"binaryPath":     newBinaryPath,
@@ -1125,6 +1126,21 @@ func downloadReleaseWithDetails(version, baseURL string) (string, string, int64,
 }
 
 // validateNewBinary starts the new binary on a different port and validates it works correctly
+// restoreIsolation reinstalls the isolation rules of the live instance.
+var restoreIsolation = isolation.Restore
+
+// validateAndRestoreIsolation validates the new binary, then puts back the
+// live instance's isolation rules whatever the outcome: the validation instance
+// may be a release that rewrites the whole table for its own port.
+func validateAndRestoreIsolation(binaryPath string) error {
+	defer func() {
+		if err := restoreIsolation(); err != nil {
+			logrus.WithError(err).WithField("component", "upgrade").Error("Failed to restore the sandbox API isolation rules after validation")
+		}
+	}()
+	return validateNewBinary(binaryPath)
+}
+
 func validateNewBinary(binaryPath string) error {
 	logger := logrus.WithField("component", "upgrade")
 	logger.Info("Validating new binary before replacement...")
