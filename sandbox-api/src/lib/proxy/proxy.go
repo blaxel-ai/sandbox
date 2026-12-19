@@ -3,12 +3,16 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -16,9 +20,23 @@ import (
 
 var fileDirectiveRe = regexp.MustCompile(`\{\{file\(([^)]+)\)\}\}`)
 
-const (
-	refreshInterval      = 30 * time.Second
-	defaultStateFilePath = "/tmp/sandbox-api-proxy-state.json"
+const refreshInterval = 30 * time.Second
+
+// maxStateFileSize bounds what loadState reads; a real state file is a few
+// hundred bytes.
+const maxStateFileSize = 1 << 20
+
+var (
+	// The state names the file the local proxy reads as root and sends
+	// upstream, so it lives in this API's state directory: only root can
+	// write there, and archives neither export nor import it. Never /tmp,
+	// where a workload user could plant it.
+	defaultStateFilePath = "/var/lib/blaxel/proxy-state.json"
+	// legacyStateFilePath is where earlier versions kept the state. It is
+	// still read, with the same checks, so a hot upgrade keeps the local
+	// proxy that running processes point at. It is left in place so a
+	// rollback to such a version can restore the proxy too.
+	legacyStateFilePath = "/tmp/sandbox-api-proxy-state.json"
 )
 
 type envTemplate struct {
@@ -275,16 +293,28 @@ func saveState(templates []envTemplate, port int) error {
 	}
 
 	path := getStateFilePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+	// A random name, created exclusively: a fixed name could be a symlink
+	// planted by another user, and the write would follow it.
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("write proxy state: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	tmpFile := tmp.Name()
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(tmpFile)
+		return fmt.Errorf("write proxy state: %w", err)
+	}
+	if err := os.Rename(tmpFile, path); err != nil {
+		os.Remove(tmpFile)
 		return fmt.Errorf("rename proxy state: %w", err)
 	}
 	return nil
@@ -292,8 +322,14 @@ func saveState(templates []envTemplate, port int) error {
 
 func loadState() proxyState {
 	path := getStateFilePath()
-	data, err := os.ReadFile(path)
+	data, err := readStateFile(path)
+	if errors.Is(err, fs.ErrNotExist) && path == defaultStateFilePath {
+		data, err = readStateFile(legacyStateFilePath)
+	}
 	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logrus.WithError(err).Warn("proxy: ignoring untrusted state file")
+		}
 		return proxyState{}
 	}
 
@@ -303,6 +339,35 @@ func loadState() proxyState {
 		return proxyState{}
 	}
 	return state
+}
+
+// readStateFile reads the state only if this process wrote it: a regular file,
+// not a symlink or a hard link, owned by our uid and writable by no one else.
+// Anything else could have been planted by a workload user to make the proxy
+// send an arbitrary file to an arbitrary upstream.
+func readStateFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	case !ok || int(st.Uid) != os.Geteuid():
+		return nil, fmt.Errorf("%s is not owned by uid %d", path, os.Geteuid())
+	case info.Mode().Perm()&0022 != 0:
+		return nil, fmt.Errorf("%s is writable by group or others", path)
+	case st.Nlink != 1:
+		return nil, fmt.Errorf("%s has %d links", path, st.Nlink)
+	}
+	return io.ReadAll(io.LimitReader(f, maxStateFileSize))
 }
 
 // wiring is what Start set up at boot, read by an environment reload.
