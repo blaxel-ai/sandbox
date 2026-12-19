@@ -4,6 +4,7 @@ package isolation
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -44,13 +45,18 @@ func Install(port int) error {
 	if err != nil {
 		// A crashed route-all tunnel takes the IPv4 default route with it, so
 		// a restart may find none. The rules of the run that did find the
-		// uplink are still in the kernel; keep them rather than fail.
+		// uplink are still in the kernel: reuse their uplink, or keep them as
+		// they are rather than fail.
 		if listErr == nil && installed {
-			logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
-			remember(port)
-			return nil
+			if uplink = installedUplink(conn); uplink == "" {
+				logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
+				remember(port)
+				return nil
+			}
+			logrus.WithError(err).WithField("uplink", uplink).Warn("Uplink interface not found, reusing the one of the sandbox API isolation rules already installed")
+		} else {
+			return fmt.Errorf("detect the uplink interface: %w", err)
 		}
-		return fmt.Errorf("detect the uplink interface: %w", err)
 	}
 	if listErr != nil {
 		return listErr
@@ -136,6 +142,29 @@ func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Ch
 		}
 	}
 	return nil
+}
+
+// installedUplink returns the uplink the input rules already installed let
+// through, or "" when there is none to read.
+func installedUplink(conn *nftables.Conn) string {
+	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
+	rules, err := conn.GetRules(table, &nftables.Chain{Name: "input", Table: table})
+	if err != nil {
+		return ""
+	}
+	lo := string(ifname(loopback))
+	for _, rule := range rules {
+		for _, e := range rule.Exprs {
+			cmp, ok := e.(*expr.Cmp)
+			if !ok || cmp.Op != expr.CmpOpNeq || len(cmp.Data) != unix.IFNAMSIZ || string(cmp.Data) == lo {
+				continue
+			}
+			if name := strings.TrimRight(string(cmp.Data), "\x00"); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // rulePort returns the TCP destination port a rule built by tcpDport matches.

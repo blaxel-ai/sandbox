@@ -128,7 +128,7 @@ func requireOneRulePerChain(t *testing.T, conn *nftables.Conn) {
 // the live instance can put its rules back after a release that flushes the
 // whole table.
 func TestInstallKeepsOtherPorts(t *testing.T) {
-	inUplinkNamespace(t)
+	uplink, anywhere := inUplinkNamespace(t)
 	conn, err := nftables.New()
 	if err != nil {
 		t.Fatalf("nftables.New: %v", err)
@@ -164,6 +164,19 @@ func TestInstallKeepsOtherPorts(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 	requireRulesFor(t, conn, live)
+
+	// Without a default route, the validation instance still isolates its
+	// port, with the uplink of the rules already installed.
+	if err := netlink.RouteDel(&netlink.Route{LinkIndex: uplink.Attrs().Index, Dst: anywhere}); err != nil {
+		t.Fatalf("RouteDel: %v", err)
+	}
+	if err := Install(validation); err != nil {
+		t.Fatalf("Install(%d) without a default route: %v", validation, err)
+	}
+	requireRulesFor(t, conn, live, validation)
+	if got := installedUplink(conn); got != "uplink0" {
+		t.Fatalf("installedUplink() = %q, want uplink0", got)
+	}
 }
 
 // requireRulesFor checks that each chain holds exactly one rule per port, and
