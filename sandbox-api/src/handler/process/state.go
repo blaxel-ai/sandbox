@@ -1193,6 +1193,13 @@ func validateNewBinary(binaryPath string) error {
 		return fmt.Errorf("new binary failed health check: %w", err)
 	}
 
+	// The instance has installed its isolation rules by now; a release that
+	// predates per-port rules flushed the live port's, so put them back
+	// rather than leave the live API open for the rest of the validation.
+	if err := restoreIsolation(); err != nil {
+		logger.WithError(err).Error("Failed to restore the sandbox API isolation rules once the validation instance was up")
+	}
+
 	logger.Info("Validation instance is healthy, checking process recovery...")
 
 	// Capture process counts NOW, right before verification.
