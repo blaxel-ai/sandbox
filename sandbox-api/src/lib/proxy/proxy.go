@@ -34,7 +34,8 @@ var (
 	defaultStateFilePath = "/var/lib/blaxel/proxy-state.json"
 	// legacyStateFilePath is where earlier versions kept the state. It is
 	// still read, with the same checks, so a hot upgrade keeps the local
-	// proxy that running processes point at.
+	// proxy that running processes point at. It is left in place so a
+	// rollback to such a version can restore the proxy too.
 	legacyStateFilePath = "/tmp/sandbox-api-proxy-state.json"
 )
 
@@ -315,9 +316,6 @@ func saveState(templates []envTemplate, port int) error {
 	if err := os.Rename(tmpFile, path); err != nil {
 		os.Remove(tmpFile)
 		return fmt.Errorf("rename proxy state: %w", err)
-	}
-	if path == defaultStateFilePath {
-		os.Remove(legacyStateFilePath)
 	}
 	return nil
 }

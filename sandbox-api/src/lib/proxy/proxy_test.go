@@ -414,7 +414,7 @@ func TestStart_IgnoresPlantedState(t *testing.T) {
 }
 
 // A hot upgrade from a version that kept the state in /tmp must keep the
-// proxy, then move the state to the root-only directory.
+// proxy, then save the state in the root-only directory.
 func TestLoadState_MigratesLegacyFile(t *testing.T) {
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, "legacy.json")
@@ -438,8 +438,8 @@ func TestLoadState_MigratesLegacyFile(t *testing.T) {
 	if err := saveState(loaded.Templates, loaded.Port); err != nil {
 		t.Fatalf("saveState: %v", err)
 	}
-	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
-		t.Errorf("the legacy state file must be removed once migrated, got %v", err)
+	if _, err := os.Lstat(legacy); err != nil {
+		t.Errorf("the legacy state file must be kept for a rollback, got %v", err)
 	}
 	info, err := os.Stat(filepath.Dir(current))
 	if err != nil {
