@@ -29,6 +29,7 @@ type WireGuardClient struct {
 	mutex        sync.Mutex
 	defaultGW    net.IP
 	defaultIface string
+	peerPinned   bool
 	stopMonitor  chan struct{}
 	// tunnelDsts are the prefixes routed into the tunnel, one per allowed IP.
 	tunnelDsts []*net.IPNet
@@ -176,6 +177,27 @@ func (w *WireGuardClient) Start() error {
 	}
 	logrus.WithField("public_key", w.publicKey).Debug("Derived public key from private key")
 
+	// Pin the peer before the TUN device exists: the device comes up on its
+	// own as soon as it sees the link up, and its first handshake would then
+	// follow the guest's own routes (an unreachable route covering the
+	// endpoint, say) and only be retried after RekeyTimeout.
+	if w.config.RouteAll {
+		peerIP, err := parsePeerEndpoint(w.config.PeerEndpoint)
+		if err != nil {
+			return err
+		}
+		// No tunnel link yet, so no route of the guest can be on it.
+		w.peerPinned = w.pinPeerEndpoint(peerIP, 0)
+	}
+	// A client that fails to start is discarded, so it cannot remove the
+	// peer route on a later Stop.
+	started := false
+	defer func() {
+		if !started {
+			w.removeRoutes()
+		}
+	}()
+
 	// Create TUN device
 	tunDev, err := tun.CreateTUN(w.config.InterfaceName, w.config.MTU)
 	if err != nil {
@@ -231,6 +253,7 @@ func (w *WireGuardClient) Start() error {
 		return fmt.Errorf("failed to configure network: %w", err)
 	}
 
+	started = true
 	w.running = true
 
 	logrus.WithFields(logrus.Fields{
@@ -384,16 +407,12 @@ func (w *WireGuardClient) setupRoutes(wgLink netlink.Link) error {
 		return err
 	}
 
-	// Pin the peer endpoint to the physical interface first, so the tunnel's
-	// own UDP keeps flowing once its family's default route moves to wg0.
-	peerPinned := w.pinPeerEndpoint(peerIP, wgLink.Attrs().Index)
-
 	for _, dst := range dsts {
 		if isDefaultPrefix(dst) {
 			// Without a pinned peer route, the peer is only reachable through
 			// its family's default route: moving that onto the tunnel would
 			// black-hole the tunnel itself, so leave the family alone.
-			if ipFamily(dst.IP) == ipFamily(peerIP) && !peerPinned {
+			if ipFamily(dst.IP) == ipFamily(peerIP) && !w.peerPinned {
 				logrus.WithField("prefix", dst.String()).
 					Warn("Peer endpoint is not pinned to the physical interface, leaving this default route alone")
 				continue
