@@ -26,8 +26,8 @@ const (
 	// to be protected from being replaced.
 	BlfsPath = "/usr/local/bin/blfs"
 	// blfsCacheCapacityMB is blfs's read cache, which it fallocates in full
-	// when the mount starts (blfs's own default).
-	blfsCacheCapacityMB = 128
+	// when the mount starts.
+	blfsCacheCapacityMB = 32
 	// blfsProcessMB is the memory of one blfs process, measured at about 40 MB.
 	blfsProcessMB = 48
 	// blfsMemoryHeadroomMB is left to the workload once the mount is up.
