@@ -56,15 +56,17 @@ func (t *wakeRekeyTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error)
 func (t *wakeRekeyTUN) rekeyAfterWake() {
 	off := t.offset()
 	slept := off - t.lastOffset
-	t.lastOffset = off
 	if slept < wakeJump {
+		t.lastOffset = off
 		return
 	}
 	// A workload running as root can step the clock; never rekey faster than
-	// WireGuard retries a handshake.
+	// WireGuard retries a handshake. A wake held back here stays pending, so
+	// the first packet after the window renews the session.
 	if !t.lastRekey.IsZero() && time.Since(t.lastRekey) < device.RekeyTimeout {
 		return
 	}
+	t.lastOffset = off
 	peer := t.peer.Load()
 	if peer == nil {
 		return

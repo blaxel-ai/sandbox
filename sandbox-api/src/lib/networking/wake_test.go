@@ -170,6 +170,30 @@ func TestRepeatedClockStepsRekeyAtMostOncePerRekeyTimeout(t *testing.T) {
 	}
 }
 
+func TestWakeHeldByThrottleRenewsAfterWindow(t *testing.T) {
+	p := newWakePair(t)
+	p.send(t)
+
+	sleep()
+	p.clockJump.Store(int64(time.Minute))
+	p.send(t)
+	first := p.handshakeNano(t)
+
+	sleep()
+	p.clockJump.Store(int64(5 * time.Minute))
+	p.send(t)
+	if p.handshakeNano(t) != first {
+		t.Fatal("renewed within RekeyTimeout")
+	}
+
+	p.wake.lastRekey = time.Now().Add(-device.RekeyTimeout)
+	sleep()
+	p.send(t)
+	if p.handshakeNano(t) == first {
+		t.Fatal("second wake was dropped instead of renewing once the window passed")
+	}
+}
+
 func TestWakeBeforePeerIsKnownIsIgnored(t *testing.T) {
 	p := newWakePair(t)
 	p.wake.peer.Store(nil)
