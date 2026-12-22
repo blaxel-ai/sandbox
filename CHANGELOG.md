@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.98](https://github.com/blaxel-ai/sandbox/compare/v0.2.97...v0.2.98) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sandbox-api:** renew the WireGuard session before the first packet after a standby ([#479](https://github.com/blaxel-ai/sandbox/issues/479)) ([c8f9898](https://github.com/blaxel-ai/sandbox/commit/c8f9898edb8b57ba4336ede42c129038b95695b0))
+
 ## [0.2.97](https://github.com/blaxel-ai/sandbox/compare/v0.2.96...v0.2.97) (2026-12-22)
 
 
