@@ -2847,14 +2847,6 @@ components:
           description: Working directory of the command. Created with its missing parents when it does not exist, like `docker run -w`, as the user the command runs as. A path that exists but is not a directory, or that this user may not create, fails with 422.
           example: /home/user
           type: string
-        callbackSecret:
-          description: Key the webhook is signed with (HMAC-SHA256, X-Blaxel-Signature header). At least 32 characters; required with callbackUrl. Never returned by the API.
-          example: a-random-secret-of-at-least-32-chars
-          type: string
-        callbackUrl:
-          description: URL that receives a signed process.exited webhook when the process ends for good (not on auto-restart). Requires callbackSecret.
-          example: https://example.com/hooks/process
-          type: string
       required:
         - command
       type: object
@@ -3297,6 +3289,20 @@ components:
         exitCode:
           type: integer
           example: 0
+        signal:
+          type: string
+          description: Signal that ended the process, when one did
+          example: SIGKILL
+        exitReason:
+          type: string
+          enum:
+            - exited
+            - signal
+            - timeout
+            - disk_full
+            - unknown
+          description: "Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs"
+          example: exited
         status:
           type: string
           enum:
