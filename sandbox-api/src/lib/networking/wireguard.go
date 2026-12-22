@@ -189,6 +189,14 @@ func (w *WireGuardClient) Start() error {
 		// No tunnel link yet, so no route of the guest can be on it.
 		w.peerPinned = w.pinPeerEndpoint(peerIP, 0)
 	}
+	// A client that fails to start is discarded, so it cannot remove the
+	// peer route on a later Stop.
+	started := false
+	defer func() {
+		if !started {
+			w.removeRoutes()
+		}
+	}()
 
 	// Create TUN device
 	tunDev, err := tun.CreateTUN(w.config.InterfaceName, w.config.MTU)
@@ -245,6 +253,7 @@ func (w *WireGuardClient) Start() error {
 		return fmt.Errorf("failed to configure network: %w", err)
 	}
 
+	started = true
 	w.running = true
 
 	logrus.WithFields(logrus.Fields{
