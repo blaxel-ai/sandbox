@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.99](https://github.com/blaxel-ai/sandbox/compare/v0.2.98...v0.2.99) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sandbox-api:** pin the WireGuard peer route before the first handshake ([#482](https://github.com/blaxel-ai/sandbox/issues/482)) ([ada09f7](https://github.com/blaxel-ai/sandbox/commit/ada09f71f304305be7bd2a7e13c4ce4519305d40))
+
 ## [0.2.98](https://github.com/blaxel-ai/sandbox/compare/v0.2.97...v0.2.98) (2026-12-22)
 
 
