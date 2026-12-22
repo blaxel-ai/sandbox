@@ -201,7 +201,8 @@ func (w *WireGuardClient) Start() error {
 		},
 	}
 
-	w.device = device.NewDevice(tunDev, conn.NewDefaultBind(), logger)
+	wakeTUN := newWakeRekeyTUN(tunDev)
+	w.device = device.NewDevice(wakeTUN, conn.NewDefaultBind(), logger)
 
 	// Build and apply IPC configuration
 	ipcConfig, err := w.buildIPCConfig(privateKey)
@@ -212,6 +213,10 @@ func (w *WireGuardClient) Start() error {
 	if err := w.device.IpcSet(ipcConfig); err != nil {
 		w.device.Close()
 		return fmt.Errorf("failed to configure WireGuard device: %w", err)
+	}
+	if err := watchWake(wakeTUN, w.device, w.config.PeerPublicKey); err != nil {
+		w.device.Close()
+		return err
 	}
 
 	// Bring up the device
@@ -778,4 +783,22 @@ func parseIPCStats(ipcOutput string) map[string]string {
 		}
 	}
 	return stats
+}
+
+// watchWake points t at the configured peer once the device knows it.
+func watchWake(t *wakeRekeyTUN, dev *device.Device, peerPublicKey string) error {
+	pubHex, err := hexEncode(peerPublicKey)
+	if err != nil {
+		return fmt.Errorf("failed to encode peer public key: %w", err)
+	}
+	var pk device.NoisePublicKey
+	if err := pk.FromHex(pubHex); err != nil {
+		return fmt.Errorf("failed to parse peer public key: %w", err)
+	}
+	peer := dev.LookupPeer(pk)
+	if peer == nil {
+		return fmt.Errorf("configured peer not found on the WireGuard device")
+	}
+	t.peer.Store(peer)
+	return nil
 }
