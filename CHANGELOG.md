@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.97](https://github.com/blaxel-ai/sandbox/compare/v0.2.96...v0.2.97) (2026-12-22)
+
+
+### Bug Fixes
+
+* **drive:** lower the blfs read cache from 128 MB to 32 MB ([#474](https://github.com/blaxel-ai/sandbox/issues/474)) ([25f73a1](https://github.com/blaxel-ai/sandbox/commit/25f73a1b109c0ef8279f70d1427e05e7c473b8d5))
+
 ## [0.2.96](https://github.com/blaxel-ai/sandbox/compare/v0.2.95...v0.2.96) (2026-12-18)
 
 
