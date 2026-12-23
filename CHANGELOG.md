@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.100](https://github.com/blaxel-ai/sandbox/compare/v0.2.99...v0.2.100) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** bump axios to 1.23.0 and hono to 4.13.28 in scripts ([#485](https://github.com/blaxel-ai/sandbox/issues/485)) ([95f1171](https://github.com/blaxel-ai/sandbox/commit/95f1171da083a1433ff705e7c16a9fedff5c88b0))
+* **sandbox-api:** retry the first WireGuard handshake every second ([#488](https://github.com/blaxel-ai/sandbox/issues/488)) ([82f3602](https://github.com/blaxel-ai/sandbox/commit/82f3602d9ae7c16beaeea95fd4b23297330eb26c))
+
 ## [0.2.99](https://github.com/blaxel-ai/sandbox/compare/v0.2.98...v0.2.99) (2026-12-22)
 
 
