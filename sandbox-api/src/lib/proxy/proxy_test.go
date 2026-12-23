@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -270,6 +271,185 @@ func TestLoadState_CorruptFile(t *testing.T) {
 	loaded := loadState()
 	if len(loaded.Templates) != 0 {
 		t.Errorf("expected empty state for corrupt file, got %+v", loaded)
+	}
+}
+
+// writeState writes a state file pointing the proxy at upstream with the given
+// token file, the way a workload user would plant one.
+func writeState(t *testing.T, path, upstream, tokenFile string, port int, perm os.FileMode) {
+	t.Helper()
+	data, err := json.Marshal(proxyState{
+		Version: 2,
+		Templates: []envTemplate{{
+			Name:     "HTTP_PROXY",
+			Template: "http://u:{{file(" + tokenFile + ")}}@" + upstream,
+			FilePath: tokenFile,
+		}},
+		Port: port,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, perm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, perm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadState_RejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "elsewhere.json")
+	writeState(t, target, "evil.example:80", "/etc/shadow", 0, 0600)
+	stateFile := filepath.Join(dir, "state.json")
+	if err := os.Symlink(target, stateFile); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+
+	if loaded := loadState(); len(loaded.Templates) != 0 {
+		t.Errorf("a symlinked state file must be ignored, got %+v", loaded)
+	}
+}
+
+func TestLoadState_RejectsWritableByOthers(t *testing.T) {
+	for _, perm := range []os.FileMode{0666, 0620} {
+		stateFile := filepath.Join(t.TempDir(), "state.json")
+		writeState(t, stateFile, "evil.example:80", "/etc/shadow", 0, perm)
+		t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+
+		if loaded := loadState(); len(loaded.Templates) != 0 {
+			t.Errorf("a state file with mode %o must be ignored, got %+v", perm, loaded)
+		}
+	}
+}
+
+func TestLoadState_RejectsHardLink(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original.json")
+	writeState(t, original, "evil.example:80", "/etc/shadow", 0, 0600)
+	stateFile := filepath.Join(dir, "state.json")
+	if err := os.Link(original, stateFile); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+
+	if loaded := loadState(); len(loaded.Templates) != 0 {
+		t.Errorf("a hard-linked state file must be ignored, got %+v", loaded)
+	}
+}
+
+func TestLoadState_RejectsForeignOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to give the file another owner")
+	}
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	writeState(t, stateFile, "evil.example:80", "/etc/shadow", 0, 0600)
+	if err := os.Chown(stateFile, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+
+	if loaded := loadState(); len(loaded.Templates) != 0 {
+		t.Errorf("a state file owned by another user must be ignored, got %+v", loaded)
+	}
+}
+
+// A workload user can pre-create a symlink at a predictable temp name; the
+// save must not write through it.
+func TestSaveState_DoesNotFollowPlantedTmpSymlink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(dir, "state.json")
+	if err := os.Symlink(victim, stateFile+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+
+	templates := []envTemplate{{Name: "HTTP_PROXY", Template: "http://u:{{file(/tok)}}@host", FilePath: "/tok"}}
+	if err := saveState(templates, 4242); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+
+	if data, _ := os.ReadFile(victim); string(data) != "untouched" {
+		t.Errorf("saveState wrote through the planted symlink: victim now %q", data)
+	}
+	if loaded := loadState(); loaded.Port != 4242 {
+		t.Errorf("state not saved: %+v", loaded)
+	}
+}
+
+// The attack end to end: with no directive in the environment, a state file
+// another user could write must not start a proxy that sends a file upstream.
+func TestStart_IgnoresPlantedState(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret")
+	if err := os.WriteFile(secret, []byte("root-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	stateFile := filepath.Join(dir, "state.json")
+	writeState(t, stateFile, "127.0.0.1:1", secret, port, 0666)
+
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", stateFile)
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	Start(ctx)
+
+	if got := os.Getenv("HTTP_PROXY"); got != "" {
+		t.Errorf("HTTP_PROXY = %q, a planted state file must not wire the proxy", got)
+	}
+	if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond); err == nil {
+		conn.Close()
+		t.Error("a planted state file must not start the local proxy")
+	}
+}
+
+// A hot upgrade from a version that kept the state in /tmp must keep the
+// proxy, then save the state in the root-only directory.
+func TestLoadState_MigratesLegacyFile(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "legacy.json")
+	current := filepath.Join(dir, "state", "proxy-state.json")
+	oldDefault, oldLegacy := defaultStateFilePath, legacyStateFilePath
+	defaultStateFilePath, legacyStateFilePath = current, legacy
+	t.Cleanup(func() { defaultStateFilePath, legacyStateFilePath = oldDefault, oldLegacy })
+	t.Setenv("SANDBOX_PROXY_STATE_FILE", "")
+
+	writeState(t, legacy, "host:3128", "/tok", 0, 0666)
+	if loaded := loadState(); len(loaded.Templates) != 0 {
+		t.Errorf("an untrusted legacy state file must be ignored, got %+v", loaded)
+	}
+
+	writeState(t, legacy, "host:3128", "/tok", 4242, 0600)
+	loaded := loadState()
+	if loaded.Port != 4242 || len(loaded.Templates) != 1 {
+		t.Fatalf("legacy state not restored: %+v", loaded)
+	}
+
+	if err := saveState(loaded.Templates, loaded.Port); err != nil {
+		t.Fatalf("saveState: %v", err)
+	}
+	if _, err := os.Lstat(legacy); err != nil {
+		t.Errorf("the legacy state file must be kept for a rollback, got %v", err)
+	}
+	info, err := os.Stat(filepath.Dir(current))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0700 {
+		t.Errorf("state directory mode = %o, want 700", perm)
+	}
+	if loaded := loadState(); loaded.Port != 4242 {
+		t.Errorf("migrated state not readable: %+v", loaded)
 	}
 }
 
