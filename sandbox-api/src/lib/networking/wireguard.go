@@ -31,6 +31,8 @@ type WireGuardClient struct {
 	defaultIface string
 	peerPinned   bool
 	stopMonitor  chan struct{}
+	// stopHandshake ends the fast first-handshake retries.
+	stopHandshake chan struct{}
 	// tunnelDsts are the prefixes routed into the tunnel, one per allowed IP.
 	tunnelDsts []*net.IPNet
 	// replacedDefaults are the pre-existing default routes taken off the
@@ -256,6 +258,9 @@ func (w *WireGuardClient) Start() error {
 	started = true
 	w.running = true
 
+	w.stopHandshake = make(chan struct{})
+	go retryFirstHandshake(w.device, wakeTUN.peer.Load(), firstHandshakeRetry, firstHandshakeRetries, w.stopHandshake)
+
 	logrus.WithFields(logrus.Fields{
 		"interface":  realName,
 		"public_key": w.publicKey,
@@ -274,6 +279,11 @@ func (w *WireGuardClient) Stop() error {
 	}
 
 	logrus.Info("Stopping WireGuard client")
+
+	if w.stopHandshake != nil {
+		close(w.stopHandshake)
+		w.stopHandshake = nil
+	}
 
 	// Stop route monitor if running
 	if w.stopMonitor != nil {
