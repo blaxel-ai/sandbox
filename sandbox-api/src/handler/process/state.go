@@ -1129,12 +1129,18 @@ func downloadReleaseWithDetails(version, baseURL string) (string, string, int64,
 // deletes those of the drop ports.
 var restoreIsolation = isolation.Restore
 
+// validationMu serializes upgrade validations: they share ValidationPort.
+var validationMu sync.Mutex
+
 // validateAndRestoreIsolation validates the new binary, then puts back the
 // live instance's isolation rules whatever the outcome: the validation instance
 // may be a release that rewrites the whole table for its own port. The
 // validation instance is gone by then, so its port's rules go too, or they
-// would block a workload serving on that port.
+// would block a workload serving on that port. Validations run one at a time,
+// so one attempt never drops the rules of another attempt's running instance.
 func validateAndRestoreIsolation(binaryPath string) error {
+	validationMu.Lock()
+	defer validationMu.Unlock()
 	defer func() {
 		if err := restoreIsolation(ValidationPort); err != nil {
 			logrus.WithError(err).WithField("component", "upgrade").Error("Failed to restore the sandbox API isolation rules after validation")
