@@ -2,6 +2,7 @@ package process
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -11,8 +12,11 @@ import (
 func TestValidationRestoresIsolation(t *testing.T) {
 	restored := 0
 	previous := restoreIsolation
-	restoreIsolation = func() error {
+	restoreIsolation = func(drop ...int) error {
 		restored++
+		if !slices.Equal(drop, []int{ValidationPort}) {
+			t.Errorf("isolation restored dropping ports %v, want [%d]", drop, ValidationPort)
+		}
 		return nil
 	}
 	t.Cleanup(func() { restoreIsolation = previous })
