@@ -4,6 +4,8 @@ package isolation
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/google/nftables"
@@ -16,29 +18,51 @@ import (
 
 const loopback = "lo"
 
-// Install (re)creates the isolation rules for the API listening on port. It is
-// idempotent, so a re-exec after an upgrade replaces the rules of the previous
-// process rather than stacking a second copy.
+// installedPort is the port this process last isolated, so Restore can put its
+// rules back after something else rewrote the table.
+var (
+	installedMu   sync.Mutex
+	installedPort int
+)
+
+// Install (re)creates the isolation rules for the API listening on port. Only
+// the rules of that port are replaced, in one atomic batch: the rules other
+// instances installed for their own ports (the live API while an upgrade's
+// validation instance starts on another port) are kept. It is idempotent, so a
+// re-exec after an upgrade replaces the rules of the previous process rather
+// than stacking a second copy.
 func Install(port int) error {
+	if port <= 0 || port > 0xffff {
+		return fmt.Errorf("invalid port %d", port)
+	}
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open nftables: %w", err)
 	}
 
+	installed, listErr := tableExists(conn)
 	uplink, err := uplinkInterface()
 	if err != nil {
 		// A crashed route-all tunnel takes the IPv4 default route with it, so
 		// a restart may find none. The rules of the run that did find the
-		// uplink are still in the kernel; keep them rather than fail.
-		if installed, listErr := tableExists(conn); listErr == nil && installed {
-			logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
-			return nil
+		// uplink are still in the kernel: reuse their uplink, or keep them as
+		// they are rather than fail.
+		if listErr == nil && installed {
+			if uplink = installedUplink(conn, port); uplink == "" {
+				logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
+				remember(port)
+				return nil
+			}
+			logrus.WithError(err).WithField("uplink", uplink).Warn("Uplink interface not found, reusing the one of the sandbox API isolation rules already installed")
+		} else {
+			return fmt.Errorf("detect the uplink interface: %w", err)
 		}
-		return fmt.Errorf("detect the uplink interface: %w", err)
+	}
+	if listErr != nil {
+		return listErr
 	}
 
 	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: TableName})
-	conn.FlushTable(table)
 
 	accept := nftables.ChainPolicyAccept
 	output := conn.AddChain(&nftables.Chain{
@@ -58,18 +82,113 @@ func Install(port int) error {
 		Policy:   &accept,
 	})
 
+	if installed {
+		for _, chain := range []*nftables.Chain{output, input} {
+			if err := delPortRules(conn, table, chain, port); err != nil {
+				return err
+			}
+		}
+	}
+
 	conn.AddRule(&nftables.Rule{Table: table, Chain: output, Exprs: localRule(port)})
 	conn.AddRule(&nftables.Rule{Table: table, Chain: input, Exprs: foreignInterfaceRule(port, uplink)})
 
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("install nftables rules: %w", err)
 	}
+	remember(port)
 	logrus.WithFields(logrus.Fields{
 		"port":   port,
 		"uplink": uplink,
 		"table":  "inet " + TableName,
 	}).Info("Sandbox API isolated: local non-root callers and foreign interfaces are rejected")
 	return nil
+}
+
+// Restore reinstalls the rules of the port this process isolated, if it did.
+// The upgrade calls it once its validation instance is gone, whatever the
+// outcome: a release that predates per-port rules flushes the whole table when
+// it starts.
+func Restore() error {
+	installedMu.Lock()
+	port := installedPort
+	installedMu.Unlock()
+	if port == 0 {
+		return nil
+	}
+	return Install(port)
+}
+
+func remember(port int) {
+	installedMu.Lock()
+	installedPort = port
+	installedMu.Unlock()
+}
+
+// delPortRules queues the deletion of the rules of chain that match port, so
+// Install replaces them in the same batch it adds their successors.
+func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Chain, port int) error {
+	rules, err := conn.GetRules(table, chain)
+	if err != nil {
+		return fmt.Errorf("list nftables rules of chain %s: %w", chain.Name, err)
+	}
+	for _, rule := range rules {
+		if p, ok := rulePort(rule); !ok || p != port {
+			continue
+		}
+		rule.Table, rule.Chain = table, chain
+		if err := conn.DelRule(rule); err != nil {
+			return fmt.Errorf("delete nftables rule of chain %s: %w", chain.Name, err)
+		}
+	}
+	return nil
+}
+
+// installedUplink returns the uplink the input rules already installed let
+// through, preferring port's own rule, or "" when there is none to read.
+func installedUplink(conn *nftables.Conn, port int) string {
+	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
+	rules, err := conn.GetRules(table, &nftables.Chain{Name: "input", Table: table})
+	if err != nil {
+		return ""
+	}
+	lo := string(ifname(loopback))
+	found := ""
+	for _, rule := range rules {
+		for _, e := range rule.Exprs {
+			cmp, ok := e.(*expr.Cmp)
+			if !ok || cmp.Op != expr.CmpOpNeq || len(cmp.Data) != unix.IFNAMSIZ || string(cmp.Data) == lo {
+				continue
+			}
+			name := strings.TrimRight(string(cmp.Data), "\x00")
+			if name == "" {
+				continue
+			}
+			if p, ok := rulePort(rule); ok && p == port {
+				return name
+			}
+			if found == "" {
+				found = name
+			}
+		}
+	}
+	return found
+}
+
+// rulePort returns the TCP destination port a rule built by tcpDport matches.
+func rulePort(rule *nftables.Rule) (int, bool) {
+	for i := 0; i+1 < len(rule.Exprs); i++ {
+		payload, ok := rule.Exprs[i].(*expr.Payload)
+		if !ok || payload.Base != expr.PayloadBaseTransportHeader || payload.Offset != 2 || payload.Len != 2 {
+			continue
+		}
+		cmp, ok := rule.Exprs[i+1].(*expr.Cmp)
+		if !ok || cmp.Op != expr.CmpOpEq || len(cmp.Data) != 2 {
+			continue
+		}
+		return int(binaryutil.BigEndian.Uint16(cmp.Data)), true
+	}
+	return 0, false
 }
 
 // Remove deletes the isolation rules, if a previous run installed them, so
