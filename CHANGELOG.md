@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.2.100](https://github.com/blaxel-ai/sandbox/compare/v0.2.99...v0.2.100) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** bump axios to 1.23.0 and hono to 4.13.28 in scripts ([#485](https://github.com/blaxel-ai/sandbox/issues/485)) ([95f1171](https://github.com/blaxel-ai/sandbox/commit/95f1171da083a1433ff705e7c16a9fedff5c88b0))
+* **sandbox-api:** retry the first WireGuard handshake every second ([#488](https://github.com/blaxel-ai/sandbox/issues/488)) ([82f3602](https://github.com/blaxel-ai/sandbox/commit/82f3602d9ae7c16beaeea95fd4b23297330eb26c))
+
+## [0.2.99](https://github.com/blaxel-ai/sandbox/compare/v0.2.98...v0.2.99) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sandbox-api:** pin the WireGuard peer route before the first handshake ([#482](https://github.com/blaxel-ai/sandbox/issues/482)) ([ada09f7](https://github.com/blaxel-ai/sandbox/commit/ada09f71f304305be7bd2a7e13c4ce4519305d40))
+
+## [0.2.98](https://github.com/blaxel-ai/sandbox/compare/v0.2.97...v0.2.98) (2026-12-22)
+
+
+### Bug Fixes
+
+* **sandbox-api:** renew the WireGuard session before the first packet after a standby ([#479](https://github.com/blaxel-ai/sandbox/issues/479)) ([c8f9898](https://github.com/blaxel-ai/sandbox/commit/c8f9898edb8b57ba4336ede42c129038b95695b0))
+
+## [0.2.97](https://github.com/blaxel-ai/sandbox/compare/v0.2.96...v0.2.97) (2026-12-22)
+
+
+### Bug Fixes
+
+* **drive:** lower the blfs read cache from 128 MB to 32 MB ([#474](https://github.com/blaxel-ai/sandbox/issues/474)) ([25f73a1](https://github.com/blaxel-ai/sandbox/commit/25f73a1b109c0ef8279f70d1427e05e7c473b8d5))
+
+## [0.2.96](https://github.com/blaxel-ai/sandbox/compare/v0.2.95...v0.2.96) (2026-12-18)
+
+
+### Features
+
+* **hub:** ship GNU coreutils and openssl in the node image ([#471](https://github.com/blaxel-ai/sandbox/issues/471)) ([65ce5cc](https://github.com/blaxel-ai/sandbox/commit/65ce5cc608fcc3cc88e86dca7a60346bedd28fa8))
+
+
+### Bug Fixes
+
+* **ci:** run merge-to-develop on pull_request so deploy-to-dev works ([#470](https://github.com/blaxel-ai/sandbox/issues/470)) ([8e4446f](https://github.com/blaxel-ai/sandbox/commit/8e4446f01fcc704cbd45f2e7747e316e49f8d37c))
+* **hub:** ship ubuntu-latest's default Node and Yarn in the github-runner image ([#468](https://github.com/blaxel-ai/sandbox/issues/468)) ([84d6200](https://github.com/blaxel-ai/sandbox/commit/84d62003daf76aea2c2947cc17cf25a71eca395d))
+
 ## [0.2.95](https://github.com/blaxel-ai/sandbox/compare/v0.2.94...v0.2.95) (2026-12-18)
 
 
