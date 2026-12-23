@@ -34,26 +34,30 @@ func TestIfname(t *testing.T) {
 	}
 }
 
-// TestInstall drives Install and Remove in a throwaway network namespace, with
-// a tunnel-free uplink carrying the default route.
-func TestInstall(t *testing.T) {
+// inUplinkNamespace moves the test into a throwaway network namespace with a
+// tunnel-free uplink carrying the default route, and returns that uplink and
+// its default route.
+func inUplinkNamespace(t *testing.T) (netlink.Link, *net.IPNet) {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("requires root")
 	}
 
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	origin, err := netns.Get()
 	if err != nil {
 		t.Fatalf("netns.Get: %v", err)
 	}
-	defer origin.Close()
 	ns, err := netns.New()
 	if err != nil {
 		t.Fatalf("netns.New: %v", err)
 	}
-	defer ns.Close()
-	defer func() { _ = netns.Set(origin) }()
+	t.Cleanup(func() {
+		_ = netns.Set(origin)
+		ns.Close()
+		origin.Close()
+		runtime.UnlockOSThread()
+	})
 
 	uplink := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: "uplink0"}}
 	if err := netlink.LinkAdd(uplink); err != nil {
@@ -66,6 +70,12 @@ func TestInstall(t *testing.T) {
 	if err := netlink.RouteAdd(&netlink.Route{LinkIndex: uplink.Attrs().Index, Dst: anywhere}); err != nil {
 		t.Fatalf("RouteAdd: %v", err)
 	}
+	return uplink, anywhere
+}
+
+// TestInstall drives Install and Remove in a throwaway network namespace.
+func TestInstall(t *testing.T) {
+	uplink, anywhere := inUplinkNamespace(t)
 
 	if got, err := uplinkInterface(); err != nil || got != "uplink0" {
 		t.Fatalf("uplinkInterface() = %q, %v, want uplink0", got, err)
@@ -110,14 +120,101 @@ func TestInstall(t *testing.T) {
 
 func requireOneRulePerChain(t *testing.T, conn *nftables.Conn) {
 	t.Helper()
+	requireRulesFor(t, conn, 8080)
+}
+
+// TestInstallKeepsOtherPorts covers an upgrade: the validation instance
+// isolates its own port without dropping the rules of the live instance, and
+// the live instance can put its rules back after a release that flushes the
+// whole table.
+func TestInstallKeepsOtherPorts(t *testing.T) {
+	uplink, anywhere := inUplinkNamespace(t)
+	conn, err := nftables.New()
+	if err != nil {
+		t.Fatalf("nftables.New: %v", err)
+	}
+	t.Cleanup(func() { _ = Remove() })
+
+	const live, validation = 8080, 19999
+	if err := Install(live); err != nil {
+		t.Fatalf("Install(%d): %v", live, err)
+	}
+	if err := Install(validation); err != nil {
+		t.Fatalf("Install(%d): %v", validation, err)
+	}
+	requireRulesFor(t, conn, live, validation)
+
+	// Reinstalling one port replaces its rules only.
+	if err := Install(live); err != nil {
+		t.Fatalf("Install(%d) again: %v", live, err)
+	}
+	requireRulesFor(t, conn, live, validation)
+
+	// A release that predates per-port rules flushes the table for its own
+	// port; Restore puts back the port this process isolated last.
+	if err := Install(live); err != nil {
+		t.Fatalf("Install(%d): %v", live, err)
+	}
+	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
+	conn.FlushTable(table)
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("FlushTable: %v", err)
+	}
+	if err := Restore(); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	requireRulesFor(t, conn, live)
+
+	// Without a default route, the validation instance still isolates its
+	// port, with the uplink of the rules already installed.
+	if err := netlink.RouteDel(&netlink.Route{LinkIndex: uplink.Attrs().Index, Dst: anywhere}); err != nil {
+		t.Fatalf("RouteDel: %v", err)
+	}
+	if err := Install(validation); err != nil {
+		t.Fatalf("Install(%d) without a default route: %v", validation, err)
+	}
+	requireRulesFor(t, conn, live, validation)
+	if got := installedUplink(conn, validation); got != "uplink0" {
+		t.Fatalf("installedUplink(%d) = %q, want uplink0", validation, got)
+	}
+
+	// A rule left by an earlier validation with another uplink does not
+	// change the uplink the live port is reinstalled with.
+	input := &nftables.Chain{Name: "input", Table: table}
+	conn.InsertRule(&nftables.Rule{Table: table, Chain: input, Exprs: foreignInterfaceRule(validation, "stale0")})
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("InsertRule: %v", err)
+	}
+	if got := installedUplink(conn, live); got != "uplink0" {
+		t.Fatalf("installedUplink(%d) = %q, want uplink0", live, got)
+	}
+}
+
+// requireRulesFor checks that each chain holds exactly one rule per port, and
+// none for any other port.
+func requireRulesFor(t *testing.T, conn *nftables.Conn, ports ...int) {
+	t.Helper()
 	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
 	for _, chain := range []string{"input", "output"} {
 		rules, err := conn.GetRules(table, &nftables.Chain{Name: chain, Table: table})
 		if err != nil {
 			t.Fatalf("GetRules(%s): %v", chain, err)
 		}
-		if len(rules) != 1 {
-			t.Fatalf("chain %s has %d rules, want 1", chain, len(rules))
+		got := map[int]int{}
+		for _, rule := range rules {
+			port, ok := rulePort(rule)
+			if !ok {
+				t.Fatalf("chain %s has a rule without a port", chain)
+			}
+			got[port]++
+		}
+		if len(got) != len(ports) || len(rules) != len(ports) {
+			t.Fatalf("chain %s has rules for ports %v, want one each for %v", chain, got, ports)
+		}
+		for _, port := range ports {
+			if got[port] != 1 {
+				t.Fatalf("chain %s has rules for ports %v, want one each for %v", chain, got, ports)
+			}
 		}
 	}
 }

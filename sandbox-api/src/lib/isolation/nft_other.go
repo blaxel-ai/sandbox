@@ -13,3 +13,8 @@ func Install(port int) error {
 func Remove() error {
 	return nil
 }
+
+// Restore has nothing to reinstall where Install cannot run.
+func Restore() error {
+	return nil
+}
