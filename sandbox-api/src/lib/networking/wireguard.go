@@ -259,7 +259,7 @@ func (w *WireGuardClient) Start() error {
 	w.running = true
 
 	w.stopHandshake = make(chan struct{})
-	go retryFirstHandshake(w.device, wakeTUN.peer.Load(), firstHandshakeRetry, firstHandshakeWindow, w.stopHandshake)
+	go retryFirstHandshake(w.device, wakeTUN.peer.Load(), firstHandshakeRetry, firstHandshakeRetries, w.stopHandshake)
 
 	logrus.WithFields(logrus.Fields{
 		"interface":  realName,
