@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.102](https://github.com/blaxel-ai/sandbox/compare/v0.2.101...v0.2.102) (2026-12-24)
+
+
+### Bug Fixes
+
+* **ci:** keep the develop sandbox-api release published and tagged at its build commit ([#492](https://github.com/blaxel-ai/sandbox/issues/492)) ([ce01980](https://github.com/blaxel-ai/sandbox/commit/ce0198097a545707977ed493308c3e2e57470e83))
+* **isolation:** refuse upgrades to releases without per-port isolation ([#494](https://github.com/blaxel-ai/sandbox/issues/494)) ([4d8847f](https://github.com/blaxel-ai/sandbox/commit/4d8847f2463db31bd6246f64da1e602eba471678))
+
 ## [0.2.101](https://github.com/blaxel-ai/sandbox/compare/v0.2.100...v0.2.101) (2026-12-24)
 
 
