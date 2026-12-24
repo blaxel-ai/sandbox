@@ -16,6 +16,16 @@ on:
 permissions:
   contents: write
 
+# A branch run deletes the branch release and creates it again. Two runs on the
+# same ref at once leave a duplicate draft that a later run picks up and never
+# publishes. Queue runs per ref instead of cancelling: merge-to-develop.yml waits
+# for the run it dispatched and fails the PR if that run is cancelled. queue: max
+# keeps up to 100 pending runs, the default keeps only one and cancels the rest.
+concurrency:
+  group: release-sandbox-api-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -107,24 +117,65 @@ jobs:
             sha256sum "$file" > "$file.sha256"
           done
 
+      # `gh release delete <tag>` only finds the published release, so a draft
+      # left on the tag survives and the next run reuses it as a draft. Delete
+      # every release on the tag, drafts included, then the tag.
       - name: Delete existing branch release
         if: github.ref_name == 'develop' || github.ref_name == 'main'
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release delete ${{ github.ref_name }} --yes --cleanup-tag 2>/dev/null || true
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" |
+            while read -r id; do
+              echo "Deleting release $id on tag $TAG"
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+            done
+          # The tag may already be gone; the check step below catches a stale one.
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" 2>/dev/null || true
 
       - name: Create branch release
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: softprops/action-gh-release@v2.6.2
         with:
           tag_name: ${{ steps.version.outputs.version }}
+          # Without it the new tag points at the default branch (main), not the
+          # commit these binaries were built from.
+          target_commitish: ${{ github.sha }}
           name: ${{ format('Sandbox API ({0})', steps.version.outputs.version) }}
           draft: false
           prerelease: true
           body: ${{ format('Automated build from {0} branch at commit {1}', github.ref_name, github.sha) }}
           files: |
             release/*
+
+      # The release action reports success even when the release stays a draft,
+      # and a draft's assets 404 for every sandbox that upgrades to this branch.
+      - name: Check the branch release is published
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # This endpoint does not return drafts: a 404 here means the release is not live.
+          if ! assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets | length'); then
+            echo "::error::No published release for tag $TAG (it is missing or still a draft)"
+            exit 1
+          fi
+          expected=$(find release -maxdepth 1 -type f | wc -l)
+          if [[ "$assets" -ne "$expected" ]]; then
+            echo "::error::Release $TAG has $assets assets, expected $expected"
+            exit 1
+          fi
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG points at $tag_sha, but the binaries were built from $GITHUB_SHA"
+            exit 1
+          fi
+          echo "Release $TAG is published at $GITHUB_SHA with $assets assets"
 
       # release-please.yml creates the tag release as a draft with its changelog,
       # so "latest" (what sandbox-api upgrades to) never points at a release
