@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.101](https://github.com/blaxel-ai/sandbox/compare/v0.2.100...v0.2.101) (2026-12-24)
+
+
+### Bug Fixes
+
+* **isolation:** drop the validation port's rules once an upgrade's validation ends ([#490](https://github.com/blaxel-ai/sandbox/issues/490)) ([8b1d57f](https://github.com/blaxel-ai/sandbox/commit/8b1d57fcfe0f8d2cb90b9b4f86f45be8f1f3fcba))
+* **isolation:** keep the live API's rules while an upgrade validates the new binary ([#473](https://github.com/blaxel-ai/sandbox/issues/473)) ([eed6f7e](https://github.com/blaxel-ai/sandbox/commit/eed6f7e80a99f701b1b1c257510f5031588d51f7))
+* **sandbox-api:** keep proxy state out of /tmp and verify it before trusting it ([#472](https://github.com/blaxel-ai/sandbox/issues/472)) ([e1c29fd](https://github.com/blaxel-ai/sandbox/commit/e1c29fdc160f90434eca4694d336222e3db055b1))
+
 ## [0.2.100](https://github.com/blaxel-ai/sandbox/compare/v0.2.99...v0.2.100) (2026-12-23)
 
 
