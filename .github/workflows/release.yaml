@@ -19,10 +19,12 @@ permissions:
 # A branch run deletes the branch release and creates it again. Two runs on the
 # same ref at once leave a duplicate draft that a later run picks up and never
 # publishes. Queue runs per ref instead of cancelling: merge-to-develop.yml waits
-# for the run it dispatched and fails the PR if that run is cancelled.
+# for the run it dispatched and fails the PR if that run is cancelled. queue: max
+# keeps up to 100 pending runs, the default keeps only one and cancels the rest.
 concurrency:
   group: release-sandbox-api-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
