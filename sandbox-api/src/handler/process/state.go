@@ -1138,15 +1138,18 @@ var validationMu sync.Mutex
 // validation instance is gone by then, so its port's rules go too, or they
 // would block a workload serving on that port. Validations run one at a time,
 // so one attempt never drops the rules of another attempt's running instance.
+// A successful validation keeps the lock: the upgrade then execs or exits, and
+// a queued attempt must not start a validation instance the exec would orphan.
 func validateAndRestoreIsolation(binaryPath string) error {
 	validationMu.Lock()
-	defer validationMu.Unlock()
-	defer func() {
-		if err := restoreIsolation(ValidationPort); err != nil {
-			logrus.WithError(err).WithField("component", "upgrade").Error("Failed to restore the sandbox API isolation rules after validation")
-		}
-	}()
-	return validateNewBinary(binaryPath)
+	err := validateNewBinary(binaryPath)
+	if rerr := restoreIsolation(ValidationPort); rerr != nil {
+		logrus.WithError(rerr).WithField("component", "upgrade").Error("Failed to restore the sandbox API isolation rules after validation")
+	}
+	if err != nil {
+		validationMu.Unlock()
+	}
+	return err
 }
 
 // validateNewBinary starts the new binary on a different port and validates it works correctly
