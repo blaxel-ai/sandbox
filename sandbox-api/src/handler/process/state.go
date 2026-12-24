@@ -1159,7 +1159,10 @@ func validateNewBinary(binaryPath string) error {
 
 	// Never start a build that predates pinned upgrade sources: it would accept a
 	// caller-chosen baseUrl again, first while validating and then after the exec.
-	if err := requireUpgradeSourceMarker(binaryPath); err != nil {
+	// With isolation on or its rules still installed, never start a build that
+	// predates per-port rules either: it would flush the live API's rules and
+	// open it to the workload.
+	if err := requireUpgradeMarkers(binaryPath, isolationEnabled()); err != nil {
 		return err
 	}
 
@@ -1209,7 +1212,7 @@ func validateNewBinary(binaryPath string) error {
 	// predates per-port rules flushed the live port's, so put them back
 	// rather than leave the live API open for the rest of the validation.
 	if err := restoreIsolation(); err != nil {
-		logger.WithError(err).Error("Failed to restore the sandbox API isolation rules once the validation instance was up")
+		logger.WithError(err).Error(legacyPerPortIsolationMarker)
 	}
 
 	logger.Info("Validation instance is healthy, checking process recovery...")
@@ -1428,30 +1431,78 @@ func validateBinaryFormat(binaryPath string) error {
 // sandbox cannot be rolled back to a release that accepted a custom baseUrl.
 const upgradeSourceMarker = "blaxel-sandbox-api:pinned-upgrade-source:v1"
 
+// perPortIsolationMarker is compiled into every build whose isolation only
+// replaces its own port's rules, so validating it never opens the live port.
+const perPortIsolationMarker = "blaxel-sandbox-api:per-port-isolation:v1"
+
+// legacyPerPortIsolationMarker is a log message that ships in every build with
+// per-port isolation (v0.2.101 on) and in none before. It identifies the
+// releases that predate perPortIsolationMarker; keep its text unchanged.
+const legacyPerPortIsolationMarker = "Failed to restore the sandbox API isolation rules once the validation instance was up"
+
+// isolationEnabled reports whether this instance runs with API isolation: the
+// option is on, or its rules are still in the kernel after a metadata reload
+// turned it off. Either way an old release would flush rules that protect the
+// live API.
+var isolationEnabled = func() bool { return isolation.Enabled() || isolation.Installed() }
+
 // requireUpgradeSourceMarker checks that the binary contains upgradeSourceMarker.
-// It streams the file so the check doesn't hold the whole binary in memory.
 func requireUpgradeSourceMarker(binaryPath string) error {
-	file, err := os.Open(binaryPath)
+	return requireUpgradeMarkers(binaryPath, false)
+}
+
+// requireUpgradeMarkers checks, in one read of the binary, that it contains
+// upgradeSourceMarker and, when perPortIsolation is set, one of the per-port
+// isolation markers.
+func requireUpgradeMarkers(binaryPath string, perPortIsolation bool) error {
+	markers := [][]byte{[]byte(upgradeSourceMarker)}
+	if perPortIsolation {
+		markers = append(markers, []byte(perPortIsolationMarker), []byte(legacyPerPortIsolationMarker))
+	}
+	found, err := findMarkers(binaryPath, markers, func(found []bool) bool {
+		return found[0] && (!perPortIsolation || found[1] || found[2])
+	})
 	if err != nil {
-		return fmt.Errorf("cannot open binary: %w", err)
+		return err
+	}
+	if !found[0] {
+		return fmt.Errorf("binary predates pinned upgrade sources; refusing to run it")
+	}
+	if perPortIsolation && !found[1] && !found[2] {
+		return fmt.Errorf("binary predates per-port API isolation and would open the sandbox API to the workload while it validates; refusing to run it with %s on", isolation.EnvEnabled)
+	}
+	return nil
+}
+
+// findMarkers reports which markers the file contains. It streams the file so
+// the check doesn't hold the whole binary in memory, and stops as soon as done
+// says the markers found so far are enough.
+func findMarkers(path string, markers [][]byte, done func(found []bool) bool) ([]bool, error) {
+	found := make([]bool, len(markers))
+	file, err := os.Open(path)
+	if err != nil {
+		return found, fmt.Errorf("cannot open binary: %w", err)
 	}
 	defer file.Close()
 
-	marker := []byte(upgradeSourceMarker)
-	overlap := len(marker) - 1
+	longest := 0
+	for _, m := range markers {
+		longest = max(longest, len(m))
+	}
+	overlap := longest - 1
 	buf := make([]byte, overlap+1<<20)
 	kept := 0
 	for {
 		n, err := io.ReadFull(file, buf[kept:])
 		end := kept + n
-		if bytes.Contains(buf[:end], marker) {
-			return nil
+		for i, m := range markers {
+			found[i] = found[i] || bytes.Contains(buf[:end], m)
 		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return fmt.Errorf("binary predates pinned upgrade sources; refusing to run it")
+		if done(found) || err == io.EOF || err == io.ErrUnexpectedEOF {
+			return found, nil
 		}
 		if err != nil {
-			return fmt.Errorf("cannot read binary: %w", err)
+			return found, fmt.Errorf("cannot read binary: %w", err)
 		}
 		// Keep the tail so a marker split across reads is still found
 		kept = copy(buf, buf[end-overlap:end])

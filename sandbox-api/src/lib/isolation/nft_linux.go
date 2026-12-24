@@ -129,6 +129,14 @@ func Restore(drop ...int) error {
 	return Install(port, drop...)
 }
 
+// Installed reports whether this process installed the isolation rules and has
+// not removed them. They stay in the kernel when a metadata reload turns the
+// option off, so callers protecting them must check this, not only Enabled.
+func Installed() bool {
+	port, _ := remembered()
+	return port != 0
+}
+
 func remember(port int, uplink string) {
 	installedMu.Lock()
 	defer installedMu.Unlock()
