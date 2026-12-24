@@ -174,8 +174,8 @@ func TestInstallKeepsOtherPorts(t *testing.T) {
 		t.Fatalf("Install(%d) without a default route: %v", validation, err)
 	}
 	requireRulesFor(t, conn, live, validation)
-	if got := installedUplink(conn, validation); got != "uplink0" {
-		t.Fatalf("installedUplink(%d) = %q, want uplink0", validation, got)
+	if got := uplinkOfRules(conn, validation); got != "uplink0" {
+		t.Fatalf("uplinkOfRules(%d) = %q, want uplink0", validation, got)
 	}
 
 	// A rule left by an earlier validation with another uplink does not
@@ -185,9 +185,44 @@ func TestInstallKeepsOtherPorts(t *testing.T) {
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("InsertRule: %v", err)
 	}
-	if got := installedUplink(conn, live); got != "uplink0" {
-		t.Fatalf("installedUplink(%d) = %q, want uplink0", live, got)
+	if got := uplinkOfRules(conn, live); got != "uplink0" {
+		t.Fatalf("uplinkOfRules(%d) = %q, want uplink0", live, got)
 	}
+
+	// Once the validation instance is gone, the live instance restores its
+	// rules and drops the validation port's, so a workload can serve there.
+	if err := Install(live); err != nil {
+		t.Fatalf("Install(%d) without a default route: %v", live, err)
+	}
+	if err := Restore(validation); err != nil {
+		t.Fatalf("Restore(%d): %v", validation, err)
+	}
+	requireRulesFor(t, conn, live)
+
+	// Restore still works without a default route after a full-table flush:
+	// the uplink is kept in memory.
+	conn.FlushTable(table)
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("FlushTable: %v", err)
+	}
+	if err := Restore(); err != nil {
+		t.Fatalf("Restore without a default route: %v", err)
+	}
+	requireRulesFor(t, conn, live)
+	if got := uplinkOfRules(conn, live); got != "uplink0" {
+		t.Fatalf("uplinkOfRules(%d) after Restore = %q, want uplink0", live, got)
+	}
+
+	// A chain missing from the table is recreated rather than failing.
+	conn.FlushChain(input)
+	conn.DelChain(input)
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("DelChain: %v", err)
+	}
+	if err := Install(live); err != nil {
+		t.Fatalf("Install(%d) with a missing chain: %v", live, err)
+	}
+	requireRulesFor(t, conn, live)
 }
 
 // requireRulesFor checks that each chain holds exactly one rule per port, and

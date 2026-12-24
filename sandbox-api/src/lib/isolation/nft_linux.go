@@ -3,7 +3,9 @@
 package isolation
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,11 +20,13 @@ import (
 
 const loopback = "lo"
 
-// installedPort is the port this process last isolated, so Restore can put its
-// rules back after something else rewrote the table.
+// installedPort is the port this process last isolated, and installedUplink
+// the uplink it let through, so Restore can put its rules back after something
+// else rewrote the table, even once the default route is gone.
 var (
-	installedMu   sync.Mutex
-	installedPort int
+	installedMu     sync.Mutex
+	installedPort   int
+	installedUplink string
 )
 
 // Install (re)creates the isolation rules for the API listening on port. Only
@@ -30,10 +34,13 @@ var (
 // instances installed for their own ports (the live API while an upgrade's
 // validation instance starts on another port) are kept. It is idempotent, so a
 // re-exec after an upgrade replaces the rules of the previous process rather
-// than stacking a second copy.
-func Install(port int) error {
-	if port <= 0 || port > 0xffff {
-		return fmt.Errorf("invalid port %d", port)
+// than stacking a second copy. The rules of the drop ports are deleted in the
+// same batch: those of an instance that is gone.
+func Install(port int, drop ...int) error {
+	for _, p := range append([]int{port}, drop...) {
+		if p <= 0 || p > 0xffff {
+			return fmt.Errorf("invalid port %d", p)
+		}
 	}
 	conn, err := nftables.New()
 	if err != nil {
@@ -44,17 +51,20 @@ func Install(port int) error {
 	uplink, err := uplinkInterface()
 	if err != nil {
 		// A crashed route-all tunnel takes the IPv4 default route with it, so
-		// a restart may find none. The rules of the run that did find the
-		// uplink are still in the kernel: reuse their uplink, or keep them as
-		// they are rather than fail.
-		if listErr == nil && installed {
-			if uplink = installedUplink(conn, port); uplink == "" {
-				logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
-				remember(port)
-				return nil
-			}
-			logrus.WithError(err).WithField("uplink", uplink).Warn("Uplink interface not found, reusing the one of the sandbox API isolation rules already installed")
-		} else {
+		// a restart may find none. Reuse the uplink this process or the rules
+		// still in the kernel found, or keep those rules rather than fail.
+		_, uplink = remembered()
+		if uplink == "" && listErr == nil && installed {
+			uplink = uplinkOfRules(conn, port)
+		}
+		switch {
+		case uplink != "":
+			logrus.WithError(err).WithField("uplink", uplink).Warn("Uplink interface not found, reusing the one the sandbox API isolation rules were installed with")
+		case listErr == nil && installed:
+			logrus.WithError(err).Warn("Uplink interface not found, keeping the sandbox API isolation rules already installed")
+			remember(port, "")
+			return nil
+		default:
 			return fmt.Errorf("detect the uplink interface: %w", err)
 		}
 	}
@@ -84,7 +94,7 @@ func Install(port int) error {
 
 	if installed {
 		for _, chain := range []*nftables.Chain{output, input} {
-			if err := delPortRules(conn, table, chain, port); err != nil {
+			if err := delPortRules(conn, table, chain, append([]int{port}, drop...)); err != nil {
 				return err
 			}
 		}
@@ -96,44 +106,57 @@ func Install(port int) error {
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("install nftables rules: %w", err)
 	}
-	remember(port)
+	remember(port, uplink)
 	logrus.WithFields(logrus.Fields{
-		"port":   port,
-		"uplink": uplink,
-		"table":  "inet " + TableName,
+		"port":    port,
+		"dropped": drop,
+		"uplink":  uplink,
+		"table":   "inet " + TableName,
 	}).Info("Sandbox API isolated: local non-root callers and foreign interfaces are rejected")
 	return nil
 }
 
-// Restore reinstalls the rules of the port this process isolated, if it did.
-// The upgrade calls it once its validation instance is gone, whatever the
-// outcome: a release that predates per-port rules flushes the whole table when
-// it starts.
-func Restore() error {
-	installedMu.Lock()
-	port := installedPort
-	installedMu.Unlock()
+// Restore reinstalls the rules of the port this process isolated, if it did,
+// and deletes those of the drop ports in the same batch. The upgrade calls it
+// while its validation instance runs and once it is gone, whatever the outcome:
+// a release that predates per-port rules flushes the whole table when it
+// starts.
+func Restore(drop ...int) error {
+	port, _ := remembered()
 	if port == 0 {
 		return nil
 	}
-	return Install(port)
+	return Install(port, drop...)
 }
 
-func remember(port int) {
+func remember(port int, uplink string) {
 	installedMu.Lock()
+	defer installedMu.Unlock()
 	installedPort = port
-	installedMu.Unlock()
+	if uplink != "" {
+		installedUplink = uplink
+	}
 }
 
-// delPortRules queues the deletion of the rules of chain that match port, so
-// Install replaces them in the same batch it adds their successors.
-func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Chain, port int) error {
+func remembered() (int, string) {
+	installedMu.Lock()
+	defer installedMu.Unlock()
+	return installedPort, installedUplink
+}
+
+// delPortRules queues the deletion of the rules of chain that match one of
+// ports, so Install replaces them in the same batch it adds their successors. A
+// chain missing from the kernel has none: Install creates it in that batch.
+func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Chain, ports []int) error {
 	rules, err := conn.GetRules(table, chain)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("list nftables rules of chain %s: %w", chain.Name, err)
 	}
 	for _, rule := range rules {
-		if p, ok := rulePort(rule); !ok || p != port {
+		if p, ok := rulePort(rule); !ok || !slices.Contains(ports, p) {
 			continue
 		}
 		rule.Table, rule.Chain = table, chain
@@ -144,9 +167,9 @@ func delPortRules(conn *nftables.Conn, table *nftables.Table, chain *nftables.Ch
 	return nil
 }
 
-// installedUplink returns the uplink the input rules already installed let
+// uplinkOfRules returns the uplink the input rules already installed let
 // through, preferring port's own rule, or "" when there is none to read.
-func installedUplink(conn *nftables.Conn, port int) string {
+func uplinkOfRules(conn *nftables.Conn, port int) string {
 	table := &nftables.Table{Family: nftables.TableFamilyINet, Name: TableName}
 	rules, err := conn.GetRules(table, &nftables.Chain{Name: "input", Table: table})
 	if err != nil {
@@ -198,6 +221,9 @@ func Remove() error {
 	if err != nil {
 		return fmt.Errorf("open nftables: %w", err)
 	}
+	installedMu.Lock()
+	installedPort, installedUplink = 0, ""
+	installedMu.Unlock()
 	installed, err := tableExists(conn)
 	if err != nil || !installed {
 		return err
