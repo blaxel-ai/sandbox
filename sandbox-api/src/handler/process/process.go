@@ -516,6 +516,7 @@ func (pm *ProcessManager) StartProcessWithCallback(command string, workingDir st
 	}
 
 	defer cleanupStdin()
+	attachDevNull(cmd)
 
 	// Capture inherited cwd once per run without setting cmd.Dir: an unprivileged
 	// child may inherit a directory it cannot chdir into.
@@ -988,6 +989,7 @@ func (pm *ProcessManager) restartProcess(oldProcess *ProcessInfo, callback func(
 	}
 
 	defer cleanupStdin()
+	attachDevNull(cmd)
 
 	effectiveDir := effectiveWorkingDir(workingDir)
 
