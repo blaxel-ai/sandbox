@@ -16,6 +16,8 @@ type ProcessSnapshot struct {
 	StartedAt        time.Time
 	CompletedAt      *time.Time
 	ExitCode         int
+	Signal           string
+	ExitReason       ExitReason
 	Status           constants.ProcessStatus
 	WorkingDir       string
 	Logs             *string
@@ -43,7 +45,7 @@ func copyString(value *string) *string {
 func snapshotLocked(p *ProcessInfo) ProcessSnapshot {
 	snapshot := ProcessSnapshot{
 		PID: p.PID, Name: p.Name, Command: p.Command, StartedAt: p.StartedAt,
-		ExitCode: p.ExitCode, Status: p.Status, WorkingDir: p.EffectiveWorkingDir,
+		ExitCode: p.ExitCode, Signal: p.Signal, ExitReason: p.ExitReason, Status: p.Status, WorkingDir: p.EffectiveWorkingDir,
 		RestartOnFailure: p.RestartOnFailure, MaxRestarts: p.MaxRestarts,
 		RestartCount: p.RestartCount, KeepAlive: p.KeepAlive, Stdin: p.Stdin,
 		stdoutFile: p.StdoutFile, stderrFile: p.StderrFile,
