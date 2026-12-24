@@ -54,3 +54,54 @@ func TestBuildCarriesUpgradeSourceMarker(t *testing.T) {
 		t.Errorf("test binary lacks the upgrade source marker: %v", err)
 	}
 }
+
+// TestRequirePerPortIsolationMarker verifies that with isolation on, upgrades
+// refuse releases that predate per-port isolation (v0.2.100 and older) and
+// accept both the explicit marker and the log line that v0.2.101 carries.
+func TestRequirePerPortIsolationMarker(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, parts ...string) string {
+		path := filepath.Join(dir, name)
+		content := append([]byte("\x7fELF"), make([]byte, 1<<20)...)
+		for _, p := range parts {
+			content = append(append(content, p...), make([]byte, 1<<19)...)
+		}
+		if err := os.WriteFile(path, content, 0755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	oldRelease := write("v0.2.100", upgradeSourceMarker)
+	v0_2_101 := write("v0.2.101", upgradeSourceMarker, legacyPerPortIsolationMarker)
+	current := write("current", perPortIsolationMarker, upgradeSourceMarker)
+	isolationOnly := write("isolation-only", perPortIsolationMarker)
+
+	if err := requireUpgradeMarkers(oldRelease, false); err != nil {
+		t.Errorf("isolation off: old release rejected: %v", err)
+	}
+	err := requireUpgradeMarkers(oldRelease, true)
+	if err == nil || !strings.Contains(err.Error(), "predates per-port API isolation") {
+		t.Errorf("isolation on: old release got %v, want refusal", err)
+	}
+	for name, path := range map[string]string{"v0.2.101": v0_2_101, "current": current} {
+		if err := requireUpgradeMarkers(path, true); err != nil {
+			t.Errorf("isolation on: %s rejected: %v", name, err)
+		}
+	}
+	err = requireUpgradeMarkers(isolationOnly, true)
+	if err == nil || !strings.Contains(err.Error(), "predates pinned upgrade sources") {
+		t.Errorf("binary without the upgrade source marker: got %v, want refusal", err)
+	}
+}
+
+// TestBuildCarriesPerPortIsolationMarker verifies this build would accept
+// itself as an upgrade target with isolation on.
+func TestBuildCarriesPerPortIsolationMarker(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requireUpgradeMarkers(self, true); err != nil {
+		t.Errorf("test binary lacks the per-port isolation marker: %v", err)
+	}
+}
