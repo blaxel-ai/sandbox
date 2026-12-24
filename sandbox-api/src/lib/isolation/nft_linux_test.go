@@ -74,6 +74,24 @@ func inUplinkNamespace(t *testing.T) (netlink.Link, *net.IPNet) {
 }
 
 // TestInstall drives Install and Remove in a throwaway network namespace.
+// TestInstalledOutlivesEnabled covers a metadata reload that turns the option
+// off: the rules installed at boot stay, so Installed still reports them.
+func TestInstalledOutlivesEnabled(t *testing.T) {
+	t.Setenv(EnvEnabled, "false")
+	remember(8080, "uplink0")
+	t.Cleanup(func() { remember(0, "") })
+	if Enabled() {
+		t.Fatal("Enabled() = true with the option off")
+	}
+	if !Installed() {
+		t.Fatal("Installed() = false with rules remembered")
+	}
+	remember(0, "")
+	if Installed() {
+		t.Fatal("Installed() = true with no rules remembered")
+	}
+}
+
 func TestInstall(t *testing.T) {
 	uplink, anywhere := inUplinkNamespace(t)
 
@@ -92,6 +110,9 @@ func TestInstall(t *testing.T) {
 		t.Fatalf("nftables.New: %v", err)
 	}
 	requireOneRulePerChain(t, conn)
+	if !Installed() {
+		t.Fatal("Installed() = false after Install")
+	}
 
 	// A restart that finds no default route (crashed route-all tunnel) keeps
 	// the rules already installed.
@@ -110,6 +131,9 @@ func TestInstall(t *testing.T) {
 	}
 	if installed, err := tableExists(conn); err != nil || installed {
 		t.Fatalf("tableExists after Remove = %v, %v, want false", installed, err)
+	}
+	if Installed() {
+		t.Fatal("Installed() = true after Remove")
 	}
 
 	// Without the rules of a previous run, a missing uplink is an error.

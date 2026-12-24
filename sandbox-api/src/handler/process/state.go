@@ -1234,8 +1234,9 @@ func validateNewBinary(binaryPath string) error {
 
 	// Never start a build that predates pinned upgrade sources: it would accept a
 	// caller-chosen baseUrl again, first while validating and then after the exec.
-	// With isolation on, never start a build that predates per-port rules
-	// either: it would flush the live API's rules and open it to the workload.
+	// With isolation on or its rules still installed, never start a build that
+	// predates per-port rules either: it would flush the live API's rules and
+	// open it to the workload.
 	if err := requireUpgradeMarkers(binaryPath, isolationEnabled()); err != nil {
 		return err
 	}
@@ -1514,8 +1515,11 @@ const perPortIsolationMarker = "blaxel-sandbox-api:per-port-isolation:v1"
 // releases that predate perPortIsolationMarker; keep its text unchanged.
 const legacyPerPortIsolationMarker = "Failed to restore the sandbox API isolation rules once the validation instance was up"
 
-// isolationEnabled reports whether this instance runs with API isolation.
-var isolationEnabled = isolation.Enabled
+// isolationEnabled reports whether this instance runs with API isolation: the
+// option is on, or its rules are still in the kernel after a metadata reload
+// turned it off. Either way an old release would flush rules that protect the
+// live API.
+var isolationEnabled = func() bool { return isolation.Enabled() || isolation.Installed() }
 
 // requireUpgradeSourceMarker checks that the binary contains upgradeSourceMarker.
 func requireUpgradeSourceMarker(binaryPath string) error {

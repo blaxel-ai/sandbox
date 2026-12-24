@@ -18,3 +18,8 @@ func Remove() error {
 func Restore(drop ...int) error {
 	return nil
 }
+
+// Installed is always false where Install cannot run.
+func Installed() bool {
+	return false
+}
