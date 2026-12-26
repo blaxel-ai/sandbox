@@ -24,13 +24,6 @@ WORKDIR /blaxel/app
 # Install web dependencies and expo-asset for asset loading support
 RUN npx expo install react-dom react-native-web expo-asset
 
-# Patch expo-asset: it hardcodes http:// when constructing asset URLs
-# from the manifest's debuggerHost. Behind the Blaxel HTTPS proxy,
-# Android's native downloader can't follow the HTTP→HTTPS redirect,
-# so fonts and images fail to load. Force https://.
-RUN sed -i "s|'http://' + manifest2.extra.expoGo.debuggerHost|'https://' + manifest2.extra.expoGo.debuggerHost|g" \
-    node_modules/expo-asset/build/AssetSources.js
-
 # Pre-warm Metro bundler cache by starting the dev server briefly
 RUN timeout 60 npx expo start --web --port 8081 2>/dev/null || true
 
