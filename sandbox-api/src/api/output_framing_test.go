@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -112,6 +113,53 @@ func TestExecStreamSendsRawChunksWithoutHoldingPartialLines(t *testing.T) {
 	}
 	if got := stdout.String(); got != "prompt> a\nb\n" {
 		t.Fatalf("stdout = %q, want %q", got, "prompt> a\nb\n")
+	}
+}
+
+func TestExecStreamKeepsNonUTF8Bytes(t *testing.T) {
+	server := newFramingTestServer(t)
+	resp := postProcess(t, server, map[string]any{
+		"command": "printf 'ok \\377\\376 \\342'; printf '\\202\\254 end'; printf 'err \\377' >&2",
+	}, "application/x-ndjson")
+	defer resp.Body.Close()
+
+	output := map[string]*bytes.Buffer{"stdout": {}, "stderr": {}}
+	encoded := 0
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		var e struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			Encoding string `json:"encoding"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+			t.Fatal(err)
+		}
+		buffer, ok := output[e.Type]
+		if !ok {
+			continue
+		}
+		data := []byte(e.Data)
+		if e.Encoding == "base64" {
+			encoded++
+			var err error
+			if data, err = base64.StdEncoding.DecodeString(e.Data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buffer.Write(data)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output["stdout"].String(), "ok \xff\xfe \xe2\x82\xac end"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	if got, want := output["stderr"].String(), "err \xff"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+	if encoded == 0 {
+		t.Fatal("no event was base64 encoded")
 	}
 }
 
