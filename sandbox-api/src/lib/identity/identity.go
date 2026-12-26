@@ -33,6 +33,9 @@ const (
 	// sandbox, and honouring it unprompted would change how existing images
 	// behave.
 	EnvEnabled = "BL_SANDBOX_USER_ENABLED"
+
+	EnvBasetenUser    = "BASETEN_SANDBOX_USER"
+	EnvBasetenEnabled = "BASETEN_SANDBOX_USER_ENABLED"
 )
 
 // Identity is a resolved, unprivileged POSIX identity.
@@ -76,7 +79,8 @@ func Get() *Identity {
 				}
 				implicit = true
 			}
-			spec = strings.TrimSpace(os.Getenv(EnvUser))
+			source, spec = lookup(EnvBasetenUser, EnvUser)
+			implicit = implicit && source == EnvUser
 		}
 		if spec == "" {
 			return
@@ -107,8 +111,18 @@ func Get() *Identity {
 // enabled reports whether the environment opts into the workload identity.
 // Anything unparseable counts as off, the same as unset.
 func enabled() bool {
-	on, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(EnvEnabled)))
+	_, value := lookup(EnvBasetenEnabled, EnvEnabled)
+	on, err := strconv.ParseBool(value)
 	return err == nil && on
+}
+
+func lookup(names ...string) (string, string) {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return name, value
+		}
+	}
+	return names[len(names)-1], ""
 }
 
 // resolve parses a Docker USER string and looks the parts up in the passwd and
