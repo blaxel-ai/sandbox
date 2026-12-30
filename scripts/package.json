@@ -9,7 +9,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "overrides": {
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "glob": "14.0.7",
     "minimatch": "11.0.10",
     "cross-spawn": "7.1.2",
