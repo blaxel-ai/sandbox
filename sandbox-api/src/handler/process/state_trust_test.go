@@ -61,6 +61,22 @@ func (f trustFixture) planted(t *testing.T) []byte {
 	return f.state(t, f.attackerLog, f.secret, f.secret)
 }
 
+// restoredProcess returns a restored process once its log collector is done, so
+// the test does not end while it still writes into the test's log directory.
+func restoredProcess(t *testing.T, pm *ProcessManager, name string) bool {
+	t.Helper()
+	proc, ok := pm.GetProcessByIdentifier(name)
+	if !ok {
+		return false
+	}
+	select {
+	case <-proc.TailDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restored process's log collector did not finish")
+	}
+	return true
+}
+
 func writeStateFile(t *testing.T, path string, data []byte, perm os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, data, perm); err != nil {
@@ -195,7 +211,7 @@ func TestLoadStateRestoresLogPathsInTheLogDir(t *testing.T) {
 	if err := pm.LoadState(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := pm.GetProcessByIdentifier("planted"); !ok {
+	if !restoredProcess(t, pm, "planted") {
 		t.Fatal("a process whose logs are in the log directory was not restored")
 	}
 }

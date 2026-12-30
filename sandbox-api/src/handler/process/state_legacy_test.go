@@ -44,7 +44,7 @@ func TestLoadStateMigratesATrustedLegacyStateFile(t *testing.T) {
 	if err := pm.LoadState(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := pm.GetProcessByIdentifier("planted"); !ok {
+	if !restoredProcess(t, pm, "planted") {
 		t.Fatal("the legacy state was not restored")
 	}
 	if err := pm.SaveState(); err != nil {
@@ -141,7 +141,7 @@ func TestReadStateFilePrefersTheNewerTrustedState(t *testing.T) {
 			if err := pm.LoadState(); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := pm.GetProcessByIdentifier("planted"); ok != tc.wantRestored {
+			if ok := restoredProcess(t, pm, "planted"); ok != tc.wantRestored {
 				t.Fatalf("restored = %v, want %v", ok, tc.wantRestored)
 			}
 		})
