@@ -96,13 +96,19 @@ func GetStateFilePath() string {
 	return DefaultStateFilePath
 }
 
-// ReadStateFile reads the saved process state, from the legacy path if the
-// default one has none, refusing any file this process did not write.
+// ReadStateFile reads the saved process state, refusing any file this process
+// did not write. With the default path it also reads the legacy one and keeps
+// the newer of the two: after a rollback and a new upgrade, the state the older
+// release saved in /tmp is newer than what this release left behind.
 func ReadStateFile() ([]byte, error) {
 	path := GetStateFilePath()
-	data, err := readTrustedStateFile(path)
-	if errors.Is(err, fs.ErrNotExist) && path == DefaultStateFilePath {
-		data, err = readTrustedStateFile(legacyStateFilePath)
+	data, modTime, err := readTrustedStateFile(path)
+	if path != DefaultStateFilePath {
+		return data, err
+	}
+	legacyData, legacyModTime, legacyErr := readTrustedStateFile(legacyStateFilePath)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && legacyErr == nil && legacyModTime.After(modTime)) {
+		return legacyData, legacyErr
 	}
 	return data, err
 }
@@ -111,38 +117,38 @@ func ReadStateFile() ([]byte, error) {
 // regular file, not a symlink or a hard link, owned by our uid and writable by
 // no one else. Anything else could have been planted by a workload user to
 // make the API read or chmod arbitrary files as root.
-func readTrustedStateFile(path string) ([]byte, error) {
+func readTrustedStateFile(path string) ([]byte, time.Time, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	switch {
 	case !info.Mode().IsRegular():
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, time.Time{}, fmt.Errorf("%s is not a regular file", path)
 	case !ok || int(st.Uid) != os.Geteuid():
-		return nil, fmt.Errorf("%s is not owned by uid %d", path, os.Geteuid())
+		return nil, time.Time{}, fmt.Errorf("%s is not owned by uid %d", path, os.Geteuid())
 	case info.Mode().Perm()&0022 != 0:
-		return nil, fmt.Errorf("%s is writable by group or others", path)
+		return nil, time.Time{}, fmt.Errorf("%s is writable by group or others", path)
 	case st.Nlink != 1:
-		return nil, fmt.Errorf("%s has %d links", path, st.Nlink)
+		return nil, time.Time{}, fmt.Errorf("%s has %d links", path, st.Nlink)
 	case info.Size() > maxStateFileSize:
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
+		return nil, time.Time{}, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxStateFileSize+1))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if len(data) > maxStateFileSize {
-		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
+		return nil, time.Time{}, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
 	}
-	return data, nil
+	return data, info.ModTime(), nil
 }
 
 // inLogDir reports whether a restored log path is one the API names itself: a

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultStateFileIsNotInTmp(t *testing.T) {
@@ -100,4 +101,49 @@ func TestLoadStateIgnoresAnUntrustedLegacyStateFile(t *testing.T) {
 		}
 		f.assertNothingTouched(t, pm)
 	})
+}
+
+// After a rollback, the older release saves to /tmp; on the next upgrade that
+// newer legacy state wins over what this release left in the state directory.
+func TestReadStateFilePrefersTheNewerTrustedState(t *testing.T) {
+	f := newTrustFixture(t)
+	current, legacy := useDefaultStatePaths(t, f.dir)
+	if err := os.MkdirAll(filepath.Dir(current), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, combined := getLogFilePaths("planted")
+	for _, p := range []string{stdout, stderr, combined} {
+		writeStateFile(t, p, nil, 0o600)
+	}
+	withProcess := f.state(t, combined, stdout, stderr)
+	empty := []byte(`{"version":1,"processes":{}}`)
+	older, newer := time.Now().Add(-time.Hour), time.Now()
+
+	for _, tc := range []struct {
+		name                 string
+		currentData, oldData []byte
+		currentTime, oldTime time.Time
+		wantRestored         bool
+	}{
+		{"legacy is newer", empty, withProcess, older, newer, true},
+		{"current is newer", empty, withProcess, newer, older, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeStateFile(t, current, tc.currentData, 0o600)
+			writeStateFile(t, legacy, tc.oldData, 0o600)
+			if err := os.Chtimes(current, tc.currentTime, tc.currentTime); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(legacy, tc.oldTime, tc.oldTime); err != nil {
+				t.Fatal(err)
+			}
+			pm := NewProcessManager()
+			if err := pm.LoadState(); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := pm.GetProcessByIdentifier("planted"); ok != tc.wantRestored {
+				t.Fatalf("restored = %v, want %v", ok, tc.wantRestored)
+			}
+		})
+	}
 }
