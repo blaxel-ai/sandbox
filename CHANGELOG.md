@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.103](https://github.com/blaxel-ai/sandbox/compare/v0.2.102...v0.2.103) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** remove orjson from the jupyter-server image ([#498](https://github.com/blaxel-ai/sandbox/issues/498)) ([205d4c0](https://github.com/blaxel-ai/sandbox/commit/205d4c0473f18014aacf588c9b02eb6e8d2af609))
+* **mcp:** pass end-of-options marker before grep query ([#500](https://github.com/blaxel-ai/sandbox/issues/500)) ([3394147](https://github.com/blaxel-ai/sandbox/commit/33941473c82eb1e761b54f6b8eb116e393d0b462))
+
 ## [0.2.102](https://github.com/blaxel-ai/sandbox/compare/v0.2.101...v0.2.102) (2026-12-24)
 
 
