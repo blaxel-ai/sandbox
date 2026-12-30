@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -507,6 +508,39 @@ func TestMCPClientCodegenTools(t *testing.T) {
 		t.Logf("Grep search result: isError=%v", grepResult.IsError)
 	} else {
 		t.Logf("Grep search error (may not have ripgrep): %v", err)
+	}
+}
+
+// TestMCPClientGrepSearchDashQueryIsPattern checks a query starting with "-"
+// is searched as a pattern instead of being parsed as a ripgrep option.
+func TestMCPClientGrepSearchDashQueryIsPattern(t *testing.T) {
+	_, session := setupMCPClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "codegenGrepSearch",
+		Arguments: map[string]any{"query": "--files"},
+	})
+	require.NoError(t, err)
+	if result.IsError {
+		// No match for the literal pattern makes ripgrep exit non-zero, which the
+		// tool reports as an error. A missing rg binary must not pass silently.
+		require.NotEmpty(t, result.Content)
+		text, ok := result.Content[0].(*mcp.TextContent)
+		require.True(t, ok, "unexpected error content %T", result.Content[0])
+		require.NotContains(t, text.Text, "executable file not found")
+		return
+	}
+
+	raw, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	var out struct {
+		Results string `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &out))
+	for _, line := range strings.Split(strings.TrimSpace(out.Results), "\n") {
+		assert.True(t, json.Valid([]byte(line)), "query was parsed as a ripgrep option, got non-JSON line %q", line)
 	}
 }
 
