@@ -524,7 +524,12 @@ func TestMCPClientGrepSearchDashQueryIsPattern(t *testing.T) {
 	})
 	require.NoError(t, err)
 	if result.IsError {
-		// No match for the literal pattern: ripgrep exits 1, which the tool reports as an error.
+		// No match for the literal pattern makes ripgrep exit non-zero, which the
+		// tool reports as an error. A missing rg binary must not pass silently.
+		require.NotEmpty(t, result.Content)
+		text, ok := result.Content[0].(*mcp.TextContent)
+		require.True(t, ok, "unexpected error content %T", result.Content[0])
+		require.NotContains(t, text.Text, "executable file not found")
 		return
 	}
 
