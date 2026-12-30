@@ -38,7 +38,10 @@ func structuredFixture(t *testing.T) (*ProcessManager, *ProcessInfo, func(string
 	t.Helper()
 	p := newTestProcess(&captureWriter{})
 	p.LogFormat = structuredLogFormat
-	p.LogFile = filepath.Join(t.TempDir(), "combined")
+	originalLogDir := ProcessLogDir
+	ProcessLogDir = t.TempDir()
+	t.Cleanup(func() { ProcessLogDir = originalLogDir })
+	p.LogFile = filepath.Join(ProcessLogDir, "combined")
 	p.Finished = make(chan struct{})
 	close(p.Finished)
 	combined, err := os.Create(p.LogFile)
@@ -318,8 +321,8 @@ func TestStructuredRestoreDrainsOutputWrittenWhileOffline(t *testing.T) {
 	pm, p, feed := structuredFixture(t)
 	p.Status = StatusRunning
 	p.ProcessPid = -1
-	p.StdoutFile = filepath.Join(t.TempDir(), "stdout")
-	p.StderrFile = filepath.Join(t.TempDir(), "stderr")
+	p.StdoutFile = filepath.Join(ProcessLogDir, "stdout")
+	p.StderrFile = filepath.Join(ProcessLogDir, "stderr")
 	if err := os.WriteFile(p.StdoutFile, []byte("beforeafter"), 0600); err != nil {
 		t.Fatal(err)
 	}

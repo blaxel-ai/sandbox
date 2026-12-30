@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -689,8 +690,8 @@ func identifiers(processes []stoppedProcess) []string {
 // processState reads back the state file the process manager just wrote, so the
 // archive carries exactly what a restore has to load.
 func processState() ([]byte, error) {
-	data, err := os.ReadFile(process.GetStateFilePath())
-	if os.IsNotExist(err) {
+	data, err := process.ReadStateFile()
+	if errors.Is(err, fs.ErrNotExist) {
 		return []byte("{}"), nil
 	}
 	if err != nil {
