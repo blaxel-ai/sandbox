@@ -181,6 +181,7 @@ func TestMissingLogStreamReturns404BeforeStreaming(t *testing.T) {
 
 func TestLegacyLogStreamRejectsNDJSONButKeepsText(t *testing.T) {
 	dir := t.TempDir()
+	useLogDir(t, dir)
 	logPath := filepath.Join(dir, "legacy.log")
 	if err := os.WriteFile(logPath, []byte("stdout:old output\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -224,6 +225,7 @@ func TestLogReplayFailureUsesNDJSONErrorRecord(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
 			dir := t.TempDir()
+			useLogDir(t, dir)
 			logPath := filepath.Join(dir, "journal.log")
 			if !missing {
 				if err := os.WriteFile(logPath, []byte("invalid journal\n"), 0600); err != nil {
@@ -276,4 +278,13 @@ func TestLogReplayFailureUsesNDJSONErrorRecord(t *testing.T) {
 			}
 		})
 	}
+}
+
+// useLogDir makes dir the process log directory, the only place a restored
+// process' log files may be.
+func useLogDir(t *testing.T, dir string) {
+	t.Helper()
+	original := process.ProcessLogDir
+	process.ProcessLogDir = dir
+	t.Cleanup(func() { process.ProcessLogDir = original })
 }

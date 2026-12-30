@@ -3,8 +3,10 @@ package process
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"math/rand"
 	"net"
@@ -26,10 +28,21 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	// DefaultStateFilePath is the default path for the process state file
-	DefaultStateFilePath = "/tmp/sandbox-api-process-state.json"
+var (
+	// DefaultStateFilePath is the default path for the process state file. The
+	// state names the log files the API opens, reads and chmods as root, so it
+	// lives in this API's state directory, which only root can write. Never
+	// /tmp, where a workload user could plant it.
+	DefaultStateFilePath = "/var/lib/blaxel/process-state.json"
+	// legacyStateFilePath is where earlier versions kept the state. It is still
+	// read, with the same checks, so a hot upgrade from such a version keeps its
+	// processes. It is left in place so a rollback can restore them too.
+	legacyStateFilePath = "/tmp/sandbox-api-process-state.json"
 )
+
+// maxStateFileSize bounds what a state read loads. Finished processes keep no
+// log tail, so even thousands of records stay far below it.
+const maxStateFileSize = 256 << 20
 
 // ProcessState represents the serializable state of a process
 type ProcessState struct {
@@ -81,6 +94,61 @@ func GetStateFilePath() string {
 		return path
 	}
 	return DefaultStateFilePath
+}
+
+// ReadStateFile reads the saved process state, from the legacy path if the
+// default one has none, refusing any file this process did not write.
+func ReadStateFile() ([]byte, error) {
+	path := GetStateFilePath()
+	data, err := readTrustedStateFile(path)
+	if errors.Is(err, fs.ErrNotExist) && path == DefaultStateFilePath {
+		data, err = readTrustedStateFile(legacyStateFilePath)
+	}
+	return data, err
+}
+
+// readTrustedStateFile reads the state only if this process wrote it: a
+// regular file, not a symlink or a hard link, owned by our uid and writable by
+// no one else. Anything else could have been planted by a workload user to
+// make the API read or chmod arbitrary files as root.
+func readTrustedStateFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	case !ok || int(st.Uid) != os.Geteuid():
+		return nil, fmt.Errorf("%s is not owned by uid %d", path, os.Geteuid())
+	case info.Mode().Perm()&0022 != 0:
+		return nil, fmt.Errorf("%s is writable by group or others", path)
+	case st.Nlink != 1:
+		return nil, fmt.Errorf("%s has %d links", path, st.Nlink)
+	case info.Size() > maxStateFileSize:
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStateFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxStateFileSize {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, maxStateFileSize)
+	}
+	return data, nil
+}
+
+// inLogDir reports whether a restored log path is one the API names itself: a
+// file directly in ProcessLogDir. An empty path names no file.
+func inLogDir(path string) bool {
+	return path == "" || filepath.Dir(filepath.Clean(path)) == filepath.Clean(ProcessLogDir)
 }
 
 // SaveState persists the current process state to disk
@@ -167,13 +235,13 @@ func (pm *ProcessManager) SaveState() error {
 
 	stateFile := GetStateFilePath()
 	// Ensure directory exists
-	if err := os.MkdirAll(filepath.Dir(stateFile), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
 
 	// Write to temp file first, then rename for atomicity. The name is random
-	// (and the file 0600) because the default directory is /tmp: a fixed name
-	// could be pre-created by another user, who would then own the state file.
+	// (and the file 0600): a fixed name could be a symlink or a file planted by
+	// another user if the directory is shared.
 	tmp, err := os.CreateTemp(filepath.Dir(stateFile), filepath.Base(stateFile)+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to write state file: %w", err)
@@ -208,13 +276,13 @@ func (pm *ProcessManager) LoadState() error {
 
 	logrus.WithField("path", stateFile).Info("LoadState: attempting to load state file")
 
-	data, err := os.ReadFile(stateFile)
+	data, err := ReadStateFile()
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			logrus.WithField("path", stateFile).Warn("LoadState: No process state file found, starting fresh")
 			return nil
 		}
-		return fmt.Errorf("failed to read state file: %w", err)
+		return fmt.Errorf("ignoring untrusted or unreadable state file: %w", err)
 	}
 
 	logrus.WithFields(logrus.Fields{
@@ -269,6 +337,17 @@ func (pm *ProcessManager) LoadState() error {
 			"status":      procState.Status,
 			"isRunning":   isRunning,
 		}).Info("LoadState: processing saved process")
+
+		// The API opens these as root, chmods them and copies one into another:
+		// only ever the files it created in its own log directory.
+		if !inLogDir(procState.LogFile) || !inLogDir(procState.StdoutFile) || !inLogDir(procState.StderrFile) {
+			logrus.WithFields(logrus.Fields{
+				"pid":    procState.PID,
+				"name":   procState.Name,
+				"logDir": ProcessLogDir,
+			}).Warn("LoadState: skipping a saved process whose log files are outside the log directory")
+			continue
+		}
 
 		// Create ProcessInfo from saved state
 		proc := &ProcessInfo{
