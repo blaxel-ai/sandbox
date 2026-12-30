@@ -318,7 +318,7 @@ func (s *Server) handleGrepSearch(ctx context.Context, req *mcp.CallToolRequest,
 		cmd.Args = append(cmd.Args, "-g", "!"+*args.ExcludePattern)
 	}
 
-	cmd.Args = append(cmd.Args, args.Query)
+	cmd.Args = append(cmd.Args, "--", args.Query)
 	output, err := cmd.Output()
 
 	if err != nil {
