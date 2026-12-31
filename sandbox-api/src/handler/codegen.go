@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/blaxel-ai/sandbox-api/src/lib"
 	"github.com/blaxel-ai/sandbox-api/src/lib/codegen"
+	"github.com/blaxel-ai/sandbox-api/src/lib/platform"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 )
@@ -73,6 +75,13 @@ type ApplyEditResponse struct {
 	Message         string `json:"message,omitempty" example:"Code edit applied successfully"`
 } // @name ApplyEditResponse
 
+func errCodegenNotConfigured() error {
+	if platform.Baseten() {
+		return errors.New("codegen tools are not configured: set RELACE_API_KEY or MORPH_API_KEY in the sandbox environment")
+	}
+	return errors.New("codegen tools are not configured, follow this documentation to configure it: https://docs.blaxel.ai/Sandboxes/Codegen")
+}
+
 // HandleFastApply applies a code edit using the configured LLM provider
 // @Summary Apply code edit
 // @Description Uses the configured LLM provider (Relace or Morph) to apply a code edit to the original content.
@@ -112,8 +121,7 @@ type ApplyEditResponse struct {
 func (h *CodegenHandler) HandleFastApply(c *gin.Context) {
 	// Check if fastapply is enabled
 	if !codegen.IsEnabled() {
-		h.SendError(c, http.StatusBadRequest,
-			fmt.Errorf("codegen tools are not configured, follow this documentation to configure it: https://docs.blaxel.ai/Sandboxes/Codegen"))
+		h.SendError(c, http.StatusBadRequest, errCodegenNotConfigured())
 		return
 	}
 
@@ -244,8 +252,7 @@ type RankedFile = codegen.RankedFile // @name RankedFile
 func (h *CodegenHandler) HandleReranking(c *gin.Context) {
 	// Check if codegen tools are enabled (we need Relace for reranking)
 	if !codegen.IsEnabled() {
-		h.SendError(c, http.StatusBadRequest,
-			fmt.Errorf("codegen tools are not configured, follow this documentation to configure it: https://docs.blaxel.ai/Sandboxes/Codegen"))
+		h.SendError(c, http.StatusBadRequest, errCodegenNotConfigured())
 		return
 	}
 
