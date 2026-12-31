@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/blaxel-ai/sandbox-api/src/lib/isolation"
+	"github.com/sirupsen/logrus"
 )
 
 func currentUser(t *testing.T) *user.User {
@@ -130,6 +131,8 @@ func TestDoDropsRootAccess(t *testing.T) {
 // fresh configuration.
 func reset(t *testing.T) {
 	t.Helper()
+	t.Setenv(EnvBasetenUser, "")
+	t.Setenv(EnvBasetenEnabled, "")
 	t.Cleanup(func() {
 		once = sync.Once{}
 		resolved = nil
@@ -140,6 +143,67 @@ func reset(t *testing.T) {
 	resolved = nil
 	spec = ""
 	source = EnvUser
+}
+
+func TestEnabledPrefersBasetenName(t *testing.T) {
+	cases := []struct {
+		baseten, blaxel string
+		want            bool
+	}{
+		{"true", "", true},
+		{"1", "", true},
+		{"", "true", true},
+		{"  ", "true", true},
+		{"true", "false", true},
+		{"false", "true", false},
+		{"maybe", "true", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		t.Setenv(EnvBasetenEnabled, c.baseten)
+		t.Setenv(EnvEnabled, c.blaxel)
+		if got := enabled(); got != c.want {
+			t.Fatalf("enabled() with %s=%q %s=%q = %v, want %v", EnvBasetenEnabled, c.baseten, EnvEnabled, c.blaxel, got, c.want)
+		}
+	}
+}
+
+func TestGetPrefersBasetenUser(t *testing.T) {
+	u := currentUser(t)
+	if u.Uid == "0" {
+		t.Skip("requires a non-root test user")
+	}
+	reset(t)
+	t.Setenv(EnvBasetenEnabled, "true")
+	t.Setenv(EnvBasetenUser, u.Username)
+	t.Setenv(EnvUser, "no-such-user-9d1f")
+
+	id := Get()
+	if id == nil || id.Name != u.Username {
+		t.Fatalf("Get() = %+v, want %q", id, u.Username)
+	}
+	if source != EnvBasetenUser {
+		t.Fatalf("source = %q, want %q", source, EnvBasetenUser)
+	}
+}
+
+func TestGetFallsBackToBlaxelUser(t *testing.T) {
+	u := currentUser(t)
+	if u.Uid == "0" {
+		t.Skip("requires a non-root test user")
+	}
+	reset(t)
+	t.Setenv(EnvBasetenEnabled, "true")
+	t.Setenv(EnvUser, u.Username)
+	t.Setenv(EnvEnabled, "")
+
+	id := Get()
+	if id == nil || id.Name != u.Username {
+		t.Fatalf("Get() = %+v, want %q", id, u.Username)
+	}
+	if source != EnvUser {
+		t.Fatalf("source = %q, want %q", source, EnvUser)
+	}
 }
 
 func TestGetIgnoresEnvironmentWhenDisabled(t *testing.T) {
@@ -261,6 +325,39 @@ func TestGetIsBestEffortWhenIsolated(t *testing.T) {
 
 		if id := Get(); id != nil {
 			t.Fatalf("Get() with %s=%q = %+v, want nil", EnvUser, value, id)
+		}
+	}
+}
+
+var errExit = errors.New("exit")
+
+func exits(fn func()) (exited bool) {
+	logger := logrus.StandardLogger()
+	previous := logger.ExitFunc
+	logger.ExitFunc = func(int) { panic(errExit) }
+	defer func() {
+		logger.ExitFunc = previous
+		if r := recover(); r != nil {
+			if r != errExit {
+				panic(r)
+			}
+			exited = true
+		}
+	}()
+	fn()
+	return false
+}
+
+func TestGetRefusesRootBasetenUserWhenIsolated(t *testing.T) {
+	for _, value := range []string{"root", "0", "0:0"} {
+		reset(t)
+		t.Setenv(EnvBasetenUser, value)
+		t.Setenv(EnvUser, currentUser(t).Username)
+		t.Setenv(EnvEnabled, "")
+		t.Setenv(isolation.EnvEnabled, "true")
+
+		if !exits(func() { Get() }) {
+			t.Fatalf("Get() with %s=%q and the isolation on = %+v, want a refusal to start", EnvBasetenUser, value, resolved)
 		}
 	}
 }

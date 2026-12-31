@@ -25,10 +25,17 @@ ENV BL_SANDBOX_USER=app       # also accepts "10001", "app:app", "10001:10001"
 is ignored: the runtime exports the image `USER` for every sandbox, so honouring
 it unprompted would change how existing images behave.
 
+`BASETEN_SANDBOX_USER_ENABLED` and `BASETEN_SANDBOX_USER` are the same settings
+under Baseten names. When a setting has a value under both names, the
+`BASETEN_` one wins. `ENV BASETEN_SANDBOX_USER_ENABLED=true` with a `USER app`
+directive and no `BASETEN_SANDBOX_USER` runs the workload as `app`, from the
+`BL_SANDBOX_USER` the runtime exports.
+
 `sandbox-api --user app` is equivalent and opts in by itself — the flag wins
 over the environment and does not need the toggle.
 `BL_SANDBOX_API_ISOLATION=true` also opts in by itself, on a best-effort basis
-(see [API_ISOLATION.md](API_ISOLATION.md)).
+(see [API_ISOLATION.md](API_ISOLATION.md)). Best effort covers only the exported
+`BL_SANDBOX_USER`: a `BASETEN_SANDBOX_USER` that resolves to root refuses to start.
 Use an entrypoint when the image also needs root-only preparation before the
 workload identity applies:
 
