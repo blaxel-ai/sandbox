@@ -44,6 +44,8 @@ yq eval '.components.schemas.ProcessExitedEvent = {
     "name": {"type": "string", "example": "my-process"},
     "command": {"type": "string", "example": "npm run build"},
     "exitCode": {"type": "integer", "example": 0},
+    "signal": {"type": "string", "description": "Signal that ended the process, when one did", "example": "SIGKILL"},
+    "exitReason": {"type": "string", "enum": ["exited", "signal", "timeout", "disk_full", "unknown"], "description": "Why the process ended: exited on its own, ended by a signal, killed by its timeout, failed while the sandbox disk was full, or ended while its status could not be read. Empty while it runs", "example": "exited"},
     "status": {"type": "string", "enum": ["completed", "failed", "killed", "stopped"], "description": "Final status of the process", "example": "completed"},
     "startedAt": {"type": "string", "description": "Start time (RFC 3339)", "example": "2026-01-01T12:00:00Z"},
     "completedAt": {"type": "string", "nullable": true, "description": "End time (RFC 3339)", "example": "2026-01-01T12:00:05Z"},

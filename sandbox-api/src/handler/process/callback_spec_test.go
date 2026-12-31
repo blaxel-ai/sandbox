@@ -60,3 +60,36 @@ func TestExitEventMatchesSpec(t *testing.T) {
 		t.Errorf("spec required %v, exitEvent non-omitempty fields %v", specRequired, required)
 	}
 }
+
+// Python SDK constructors take optional fields positionally in schema order,
+// so docs/fixopenapi.sh keeps the callback fields after every existing
+// ProcessRequest field.
+func TestProcessRequestCallbackFieldsLast(t *testing.T) {
+	raw, err := os.ReadFile("../../../docs/openapi.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties yaml.Node `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	props := spec.Components.Schemas["ProcessRequest"].Properties.Content
+	if len(props) == 0 {
+		t.Fatal("ProcessRequest has no properties in docs/openapi.yml")
+	}
+	seenCallback := false
+	for i := 0; i < len(props); i += 2 {
+		name := props[i].Value
+		if strings.HasPrefix(name, "callback") {
+			seenCallback = true
+		} else if seenCallback {
+			t.Fatalf("ProcessRequest field %q comes after a callback field: run make reference", name)
+		}
+	}
+}
