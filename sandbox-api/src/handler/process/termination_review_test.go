@@ -91,7 +91,7 @@ func TestRestoreDeadProcessPreservesTermination(t *testing.T) {
 				if proc.TerminationRequested != "" {
 					want = proc.TerminationRequested
 				}
-				if p.Status != want || p.ExitCode != -1 || p.CompletedAt == nil {
+				if p.Status != want || p.ExitCode != -1 || p.ExitReason != ExitReasonUnknown || p.CompletedAt == nil {
 					t.Fatalf("wrong restored outcome: %+v", p)
 				}
 			})

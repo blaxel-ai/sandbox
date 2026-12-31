@@ -16,6 +16,8 @@ type terminationState struct {
 	Status       string  `json:"status"`
 	CompletedAt  *string `json:"completedAt"`
 	ExitCode     int     `json:"exitCode"`
+	ExitReason   string  `json:"exitReason"`
+	Signal       string  `json:"signal"`
 	Logs         string  `json:"logs"`
 	RestartCount int     `json:"restartCount"`
 }
@@ -78,13 +80,20 @@ func TestProcessTerminationConfirmation(t *testing.T) {
 			wantStatus, wantExit := "stopped", 7
 			if test.ignore {
 				signalTerminationProcess(t, name, "/kill")
-				wantStatus, wantExit = "killed", -1
+				wantStatus, wantExit = "killed", 137
 			}
 			require.Eventually(t, func() bool { return readTerminationState(t, name).Status == wantStatus }, 5*time.Second, 20*time.Millisecond)
 			state := readTerminationState(t, name)
 			require.NotNil(t, state.CompletedAt)
 			require.NotEmpty(t, *state.CompletedAt)
 			require.Equal(t, wantExit, state.ExitCode)
+			if test.ignore {
+				require.Equal(t, "signal", state.ExitReason)
+				require.Equal(t, "SIGKILL", state.Signal)
+			} else {
+				require.Equal(t, "exited", state.ExitReason)
+				require.Empty(t, state.Signal)
+			}
 			require.Zero(t, state.RestartCount)
 			if !test.ignore {
 				require.Contains(t, state.Logs, "FINAL")
