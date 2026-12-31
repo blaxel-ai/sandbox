@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.104](https://github.com/blaxel-ai/sandbox/compare/v0.2.103...v0.2.104) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** bump glob to 15.0.20 and minimatch to 11.0.31 in scripts/ ([#505](https://github.com/blaxel-ai/sandbox/issues/505)) ([5bf99c0](https://github.com/blaxel-ai/sandbox/commit/5bf99c0cbba2d952e3ad1accd0fa9d672229c7fb))
+* **deps:** bump js-yaml and ws in scripts/ (GHSA-2xrw-5p2q-h55j, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr) ([#503](https://github.com/blaxel-ai/sandbox/issues/503)) ([c0423e5](https://github.com/blaxel-ai/sandbox/commit/c0423e500466a9c0de53519707cd894b48736bdc))
+
 ## [0.2.103](https://github.com/blaxel-ai/sandbox/compare/v0.2.102...v0.2.103) (2026-12-30)
 
 
