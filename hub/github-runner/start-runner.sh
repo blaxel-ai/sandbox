@@ -32,6 +32,19 @@ clear_binfmt_misc() {
   /usr/local/bin/clear-binfmt-misc
 }
 
+# The sandbox platform writes its own /etc/nsswitch.conf when it creates the
+# sandbox, without the myhostname source the image adds: put it back, so
+# localhost and *.localhost names resolve to loopback as on GitHub-hosted
+# runners. Best effort: a job that does not rely on it must still run.
+localhost_names() {
+  if ! /usr/local/bin/localhost-names; then
+    echo "Could not add myhostname to /etc/nsswitch.conf: *.localhost names may not resolve" >&2
+    return 0
+  fi
+  getent hosts api.localhost >/dev/null ||
+    echo "api.localhost does not resolve: check the hosts line of /etc/nsswitch.conf" >&2
+}
+
 keep_git_config() {
   awk '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -112,6 +125,7 @@ clear_binfmt_misc
 clear_docker
 clear_checkouts
 clear_files
+localhost_names
 git lfs install --system --skip-repo >/dev/null || echo "git lfs install failed" >&2
 mkdir -p "$base/work" "$base/toolcache" "$base/cache/xdg" "$base/tmp"
 reused=false

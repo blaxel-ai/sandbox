@@ -16,7 +16,9 @@ ENV DOCKER_INSECURE_NO_IPTABLES_RAW=1
 # the ubuntu:24.04 base lacks and its package list does not name (lsof, ps,
 # fuser, less, bc, strace): those are listed here too. Its resolver also answers
 # localhost and every *.localhost name with loopback (RFC 6761); myhostname
-# in nsswitch does the same here, which tests of loopback guards rely on.
+# in nsswitch does the same here, which tests of loopback guards rely on. The
+# sandbox platform rewrites nsswitch.conf when it creates a sandbox, so
+# start-runner adds myhostname back (localhost-names.sh) before each job.
 RUN apt-get update -qq \
   && apt-get install -y -qq --no-install-recommends \
     acl \
@@ -268,6 +270,7 @@ COPY hub/github-runner/job-started.sh /usr/local/bin/job-started.sh
 COPY hub/github-runner/clear-binfmt-misc.sh /usr/local/bin/clear-binfmt-misc
 COPY hub/github-runner/stop-job-processes.sh /usr/local/bin/stop-job-processes
 COPY hub/github-runner/mount-work.sh /usr/local/bin/mount-work
-RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh /usr/local/bin/clear-binfmt-misc /usr/local/bin/stop-job-processes /usr/local/bin/mount-work
+COPY hub/github-runner/localhost-names.sh /usr/local/bin/localhost-names
+RUN chmod +x /entrypoint.sh /usr/local/bin/start-runner /usr/local/bin/job-started.sh /usr/local/bin/clear-binfmt-misc /usr/local/bin/stop-job-processes /usr/local/bin/mount-work /usr/local/bin/localhost-names
 
 ENTRYPOINT ["/entrypoint.sh"]

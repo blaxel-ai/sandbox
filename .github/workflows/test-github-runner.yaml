@@ -22,3 +22,5 @@ jobs:
       - uses: actions/checkout@v4.4.0
       - name: Test the runner work folder mount
         run: sh hub/github-runner/mount_work_test.sh
+      - name: Test the localhost names in nsswitch.conf
+        run: sh hub/github-runner/localhost_names_test.sh
